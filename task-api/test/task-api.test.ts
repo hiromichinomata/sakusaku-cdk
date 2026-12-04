@@ -25,3 +25,12 @@ test('添付ファイルのバケットは S3 管理のキーで暗号化する'
     },
   });
 });
+
+test('添付ファイルのバケットの論理 ID が変わっていない', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  const buckets = template.findResources('AWS::S3::Bucket');
+  expect(Object.keys(buckets)).toEqual(['Attachments87B238D3']);
+});

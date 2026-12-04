@@ -30,3 +30,12 @@ def test_attachments_bucket_uses_s3_managed_encryption():
             }
         },
     )
+
+
+def test_attachments_bucket_logical_id_unchanged():
+    app = cdk.App()
+    stack = TaskApiStack(app, "TestStack")
+    template = Template.from_stack(stack)
+
+    buckets = template.find_resources("AWS::S3::Bucket")
+    assert list(buckets.keys()) == ["Attachments87B238D3"]

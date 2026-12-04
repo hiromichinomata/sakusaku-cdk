@@ -1,5 +1,5 @@
 import * as cdk from 'aws-cdk-lib/core';
-import { Template } from 'aws-cdk-lib/assertions';
+import { Match, Template } from 'aws-cdk-lib/assertions';
 import { TaskApiStack } from '../lib/task-api-stack';
 
 test('添付ファイルのバケットはバージョニングが有効', () => {
@@ -48,5 +48,33 @@ test('GET /health は Node.js 26 の Lambda につながる', () => {
   template.hasResourceProperties('AWS::ApiGateway::Method', {
     HttpMethod: 'GET',
     Integration: { Type: 'AWS_PROXY' },
+  });
+});
+
+test('タスクのテーブルは id をパーティションキーにしたオンデマンド', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResourceProperties('AWS::DynamoDB::Table', {
+    KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
+    BillingMode: 'PAY_PER_REQUEST',
+  });
+});
+
+test('タスクの Lambda はテーブルを読み書きできる', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResourceProperties('AWS::IAM::Policy', {
+    PolicyDocument: {
+      Statement: Match.arrayWith([
+        Match.objectLike({
+          Action: Match.arrayWith(['dynamodb:GetItem', 'dynamodb:PutItem']),
+          Effect: 'Allow',
+        }),
+      ]),
+    },
   });
 });

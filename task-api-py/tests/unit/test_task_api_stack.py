@@ -1,5 +1,5 @@
 import aws_cdk as cdk
-from aws_cdk.assertions import Template
+from aws_cdk.assertions import Match, Template
 
 from task_api.task_api_stack import TaskApiStack
 
@@ -59,5 +59,45 @@ def test_health_endpoint_uses_python_lambda():
         {
             "HttpMethod": "GET",
             "Integration": {"Type": "AWS_PROXY"},
+        },
+    )
+
+
+def test_tasks_table_is_on_demand_with_id_partition_key():
+    app = cdk.App()
+    stack = TaskApiStack(app, "TestStack")
+    template = Template.from_stack(stack)
+
+    template.has_resource_properties(
+        "AWS::DynamoDB::Table",
+        {
+            "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}],
+            "BillingMode": "PAY_PER_REQUEST",
+        },
+    )
+
+
+def test_tasks_lambda_can_read_and_write_table():
+    app = cdk.App()
+    stack = TaskApiStack(app, "TestStack")
+    template = Template.from_stack(stack)
+
+    template.has_resource_properties(
+        "AWS::IAM::Policy",
+        {
+            "PolicyDocument": {
+                "Statement": Match.array_with(
+                    [
+                        Match.object_like(
+                            {
+                                "Action": Match.array_with(
+                                    ["dynamodb:GetItem", "dynamodb:PutItem"]
+                                ),
+                                "Effect": "Allow",
+                            }
+                        )
+                    ]
+                )
+            }
         },
     )

@@ -1,0 +1,11 @@
+--- a/lib/task-api-stack.ts
++++ b/lib/task-api-stack.ts
+@@ -37,7 +37,7 @@
+     const notificationsDlq = new sqs.Queue(this, 'NotificationsDlq', {
+       retentionPeriod: cdk.Duration.days(14),
+     });
+-    const notificationsQueue = new sqs.Queue(this, 'NotificationsQueue', {
++    const notificationsQueue = new sqs.Queue(this, 'TaskNotificationsQueue', {
+       queueName: 'task-notifications',
+       visibilityTimeout: cdk.Duration.seconds(60),
+       retentionPeriod: cdk.Duration.days(4),

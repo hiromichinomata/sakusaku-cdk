@@ -1,0 +1,11 @@
+--- a/lambda/health.ts
++++ b/lambda/health.ts
+@@ -1,7 +1,7 @@
+ import type { APIGatewayProxyHandler } from 'aws-lambda';
+ 
+ // GET /health … API が動いているかを返す
+-export const handler: APIGatewayProxyHandler = async () => {
++export const main: APIGatewayProxyHandler = async () => {
+   return {
+     statusCode: 200,
+     headers: { 'content-type': 'application/json' },

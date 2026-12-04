@@ -1,0 +1,8 @@
+--- a/lambda/health.ts
++++ b/lambda/health.ts
+@@ -1,4 +1,5 @@
+ import type { APIGatewayProxyHandler } from 'aws-lambda';
++import { format } from 'date-fns';
+ 
+ // GET /health … API が動いているかを返す
+ export const handler: APIGatewayProxyHandler = async () => {

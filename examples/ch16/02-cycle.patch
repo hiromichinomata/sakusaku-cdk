@@ -1,0 +1,22 @@
+--- a/lib/task-api-stack.ts
++++ b/lib/task-api-stack.ts
+@@ -4,6 +4,7 @@
+ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+ import * as logs from 'aws-cdk-lib/aws-logs';
+ import * as sqs from 'aws-cdk-lib/aws-sqs';
++import * as s3n from 'aws-cdk-lib/aws-s3-notifications';
+ import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
+ import * as events from 'aws-cdk-lib/aws-events';
+ import * as targets from 'aws-cdk-lib/aws-events-targets';
+@@ -187,6 +188,11 @@
+       emulatorEndpoint: config.emulatorEndpoint,
+     });
+ 
++    // 添付が置かれたら、通知のキューへ知らせる（わざと循環させる）
++    attachments.addEventNotification(
++      s3.EventType.OBJECT_CREATED,
++      new s3n.SqsDestination(notificationsQueue),
++    );
+     new cdk.CfnOutput(this, 'ApiId', { value: taskApi.restApiId });
+     new cdk.CfnOutput(this, 'ApiUrl', { value: taskApi.url });
+     new cdk.CfnOutput(this, 'TableName', { value: table.tableName });

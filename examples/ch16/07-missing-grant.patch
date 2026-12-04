@@ -1,0 +1,11 @@
+--- a/lib/task-api.ts
++++ b/lib/task-api.ts
+@@ -53,7 +53,7 @@
+         QUEUE_URL: notificationsQueue.queueUrl,
+       },
+     });
+-    table.grantReadWriteData(tasksFunction);
++    table.grantReadData(tasksFunction);
+     notificationsQueue.grantSendMessages(tasksFunction);
+ 
+     // 添付ファイルの署名付き URL を返す Lambda 関数

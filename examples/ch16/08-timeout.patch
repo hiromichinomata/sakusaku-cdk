@@ -1,0 +1,10 @@
+--- a/lambda/health.ts
++++ b/lambda/health.ts
+@@ -2,6 +2,7 @@
+ 
+ // GET /health … API が動いているかを返す
+ export const handler: APIGatewayProxyHandler = async () => {
++  await new Promise((resolve) => setTimeout(resolve, 12_000)); // わざと12秒待つ
+   return {
+     statusCode: 200,
+     headers: { 'content-type': 'application/json' },

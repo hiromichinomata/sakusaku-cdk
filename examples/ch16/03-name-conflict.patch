@@ -1,0 +1,14 @@
+--- a/lib/task-api-stack.ts
++++ b/lib/task-api-stack.ts
+@@ -187,6 +187,11 @@
+       emulatorEndpoint: config.emulatorEndpoint,
+     });
+ 
++    // 管理用のキュー（わざと名前をぶつける）
++    new sqs.Queue(this, 'AdminQueue', {
++      queueName: 'task-notifications',
++      visibilityTimeout: cdk.Duration.seconds(30),
++    });
+     new cdk.CfnOutput(this, 'ApiId', { value: taskApi.restApiId });
+     new cdk.CfnOutput(this, 'ApiUrl', { value: taskApi.url });
+     new cdk.CfnOutput(this, 'TableName', { value: table.tableName });

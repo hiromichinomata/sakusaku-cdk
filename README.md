@@ -2,7 +2,7 @@
 
 『サクサクAWS CDK』のサンプルコードです。
 
-- `examples/` … 章ごとの小さな例（第1章の読み比べなど）
+- `examples/` … 章ごとの小さな例（第1章の読み比べ、第16章のわざと壊すパッチなど）
 - `emulator/Dockerfile` … AWS Emulator のイメージ（第2章）
 - `scripts/` … Emulator の起動（`start-emulator.sh`）・接続先の切り替え（`emulator-env.sh`）・確認（`check-emulator.sh`）
 - `task-api/` … 本書で育てるタスク管理 API（AWS CDK v2・TypeScript）。第3章で作り始めます

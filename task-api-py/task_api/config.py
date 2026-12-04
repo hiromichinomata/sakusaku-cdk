@@ -12,6 +12,7 @@ class TaskApiConfig:
     destroy_data_with_stack: bool
     cors_origins: list[str]
     emulator_endpoint: str | None = None
+    github_repository: str | None = None
 
 
 _CONFIGS: dict[str, TaskApiConfig] = {
@@ -29,6 +30,7 @@ _CONFIGS: dict[str, TaskApiConfig] = {
         env=cdk.Environment(account="123456789012", region="ap-northeast-1"),
         destroy_data_with_stack=False,
         cors_origins=["https://tasks.example.com"],
+        github_repository="your-name/sakusaku-cdk",
     ),
 }
 

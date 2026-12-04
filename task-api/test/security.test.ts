@@ -3,6 +3,7 @@ import * as cdk from 'aws-cdk-lib/core';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import { Annotations, Match } from 'aws-cdk-lib/assertions';
 import { AwsSolutionsChecks } from 'cdk-nag';
+import { GitHubDeployStack } from '../lib/github-deploy-stack';
 import { LogRetentionChecker } from '../lib/aspects';
 import { loadConfig } from '../lib/config';
 import { TaskApiStack } from '../lib/task-api-stack';
@@ -20,6 +21,13 @@ function appWithChecks(envName: string): cdk.App {
     table: data.table,
     attachments: data.attachments,
   });
+  if (config.githubRepository) {
+    new GitHubDeployStack(app, 'GitHubDeployStack', {
+      env: config.env,
+      repository: config.githubRepository,
+      environmentName: 'production',
+    });
+  }
   cdk.Aspects.of(app).add(new LogRetentionChecker());
   cdk.Validations.of(app).addPlugins(new AwsSolutionsChecks(app));
   return app;

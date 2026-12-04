@@ -10,6 +10,8 @@ export interface TaskApiConfig {
   readonly corsOrigins: string[];
   /** Emulator の接続先（Emulator で動かすときだけ） */
   readonly emulatorEndpoint?: string;
+  /** GitHub Actions から deploy するリポジトリ（`持ち主/名前`。本番だけ） */
+  readonly githubRepository?: string;
 }
 
 const configs: Record<string, TaskApiConfig> = {
@@ -21,12 +23,13 @@ const configs: Record<string, TaskApiConfig> = {
     corsOrigins: ['http://localhost:5173'],
     emulatorEndpoint: 'https://127.0.0.1:9297',
   },
-  // 本番：本物の AWS（第21章で、アカウントを自分のものに書き換える）
+  // 本番：本物の AWS（account・corsOrigins・githubRepository を自分のものに書き換える）
   prod: {
     envName: 'prod',
     env: { account: '123456789012', region: 'ap-northeast-1' },
     destroyDataWithStack: false,
     corsOrigins: ['https://tasks.example.com'],
+    githubRepository: 'your-name/sakusaku-cdk',
   },
 };
 

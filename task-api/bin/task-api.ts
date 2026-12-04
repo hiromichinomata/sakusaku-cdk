@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import * as cdk from 'aws-cdk-lib/core';
 import { AwsSolutionsChecks } from 'cdk-nag';
+import { GitHubDeployStack } from '../lib/github-deploy-stack';
 import { LogRetentionChecker } from '../lib/aspects';
 import { loadConfig } from '../lib/config';
 import { TaskApiStack } from '../lib/task-api-stack';
@@ -17,6 +18,14 @@ new TaskApiStack(app, 'TaskApiStack', {
   table: data.table,
   attachments: data.attachments,
 });
+// GitHub Actions から deploy するためのロール（設定にリポジトリがある環境だけ）
+if (config.githubRepository) {
+  new GitHubDeployStack(app, 'GitHubDeployStack', {
+    env: config.env,
+    repository: config.githubRepository,
+    environmentName: 'production',
+  });
+}
 
 // すべてのリソースにタグを付ける（請求をアプリと環境ごとに分けて見る）
 cdk.Tags.of(app).add('project', 'task-api');

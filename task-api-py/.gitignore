@@ -7,3 +7,6 @@ __pycache__
 # CDK asset staging directory
 .cdk.staging
 cdk.out
+
+# 統合テストの deploy の出力
+cdk-outputs.json

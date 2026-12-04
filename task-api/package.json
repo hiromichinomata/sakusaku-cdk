@@ -5,9 +5,11 @@
     "build": "tsc",
     "watch": "tsc -w",
     "test": "jest",
-    "cdk": "cdk"
+    "cdk": "cdk",
+    "test:integ": "jest -c jest.integ.config.js"
   },
   "devDependencies": {
+    "@aws-sdk/client-sts": "^3.1184.0",
     "@swc/core": "^1.15.0",
     "@swc/jest": "^0.2.39",
     "@types/aws-lambda": "^8.10.164",

@@ -34,3 +34,19 @@ test('添付ファイルのバケットの論理 ID が変わっていない', (
   const buckets = template.findResources('AWS::S3::Bucket');
   expect(Object.keys(buckets)).toEqual(['Attachments87B238D3']);
 });
+
+test('GET /health は Node.js 26 の Lambda につながる', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResourceProperties('AWS::Lambda::Function', {
+    Runtime: 'nodejs26.x',
+    MemorySize: 256,
+    Timeout: 10,
+  });
+  template.hasResourceProperties('AWS::ApiGateway::Method', {
+    HttpMethod: 'GET',
+    Integration: { Type: 'AWS_PROXY' },
+  });
+});

@@ -1,0 +1,10 @@
+node_modules
+cdk.out
+*.js
+!jest.config.js
+*.d.ts
+.cdk.staging
+.venv
+__pycache__
+*.pyc
+.pytest_cache

@@ -1,6 +1,9 @@
 from pathlib import Path
 
+import aws_cdk as cdk
 from aws_cdk import aws_apigateway as apigateway
+from aws_cdk import aws_iam as iam
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_cloudwatch as cloudwatch
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_lambda as lambda_
@@ -62,15 +65,44 @@ class TaskApi(Construct):
             code=code,
             environment=att_env,
         )
-        attachments_bucket.grant_put(attachments_function)
-        attachments_bucket.grant_read(attachments_function)
+        attachments_function.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["s3:GetObject", "s3:PutObject"],
+                resources=[attachments_bucket.arn_for_objects("tasks/*")],
+            )
+        )
+        assert attachments_function.role is not None
+        cdk.Validations.of(attachments_function.role).acknowledge(cdk.Acknowledgment(id="AwsSolutions::AwsSolutions-IAM5[Resource::TaskDataStack:ExportsOutputFnGetAttAttachments87B238D3Arn6729C3C8/tasks/*]", reason="添付はタスクごとのキー（tasks/タスクのID/ファイル名）の下に置く",
+        ))
         table.grant_read_data(attachments_function)
 
+        access_log = logs.LogGroup(
+            self,
+            "AccessLogs",
+            retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=cdk.RemovalPolicy.DESTROY,
+        )
         self._api = apigateway.RestApi(
             self,
             "RestApi",
             rest_api_name=construct_id,
-            deploy_options=apigateway.StageOptions(stage_name=stage_name),
+            deploy_options=apigateway.StageOptions(
+                stage_name=stage_name,
+                access_log_destination=apigateway.LogGroupLogDestination(access_log),
+                access_log_format=apigateway.AccessLogFormat.json_with_standard_fields(
+                    caller=True,
+                    http_method=True,
+                    ip=True,
+                    protocol=True,
+                    request_time=True,
+                    resource_path=True,
+                    response_length=True,
+                    status=True,
+                    user=True,
+                ),
+                logging_level=apigateway.MethodLoggingLevel.ERROR,
+            ),
+            cloud_watch_role=True,
         )
         api = self._api
         api.root.add_resource("health").add_method(
@@ -120,6 +152,7 @@ class TaskApi(Construct):
         body_validator = api.add_request_validator(
             "BodyValidator",
             validate_request_body=True,
+            validate_request_parameters=True,
         )
         api.add_gateway_response(
             "BadRequestBody",
@@ -150,8 +183,23 @@ class TaskApi(Construct):
 
         attachments_integration = apigateway.LambdaIntegration(attachments_function)
         attachment = task.add_resource("attachments")
-        attachment.add_method("POST", attachments_integration)
-        attachment.add_method("GET", attachments_integration)
+        file_name_required = {
+            "request_validator": body_validator,
+            "request_parameters": {"method.request.querystring.fileName": True},
+        }
+        attachment.add_method("POST", attachments_integration, **file_name_required)
+        attachment.add_method("GET", attachments_integration, **file_name_required)
+
+        for nag_id, reason in [
+            ("AwsSolutions-APIG4", "この本の API は認証を扱わない。公開する前に Cognito か IAM の認可を付ける"),
+            ("AwsSolutions-COG4", "この本の API は認証を扱わない。公開する前に Cognito か IAM の認可を付ける"),
+            ("AwsSolutions-APIG3", "WAF は料金がかかるので、この本では付けない"),
+            (
+                "AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs]",
+                "API Gateway がログを書くためのロールで、AWS が用意したポリシーを使う",
+            ),
+        ]:
+            cdk.Validations.of(self).acknowledge(cdk.Acknowledgment(id=f"AwsSolutions::{nag_id}", reason=reason))
 
         self.url = api.url
         self.rest_api_id = api.rest_api_id

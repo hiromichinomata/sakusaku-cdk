@@ -46,12 +46,19 @@ export class TaskDataStack extends cdk.Stack {
       ],
     });
 
+    cdk.Validations.of(this.attachments).acknowledge({
+      id: 'AwsSolutions::AwsSolutions-S1',
+      reason: '添付の読み書きは、署名付き URL を発行する Lambda のログに残す',
+    });
+
     // タスクを保存するテーブル
     this.table = new dynamodb.Table(this, 'Tasks', {
       partitionKey: { name: 'id', type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
       stream: dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
       timeToLiveAttribute: 'expiresAt',
+      // 35日前までの好きな時点に戻せるようにする
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
       removalPolicy,
     });
     // 状態と期限で探すためのインデックス（dueDate のないタスクは入らない）

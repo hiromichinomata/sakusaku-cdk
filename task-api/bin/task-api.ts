@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import * as cdk from 'aws-cdk-lib/core';
+import { AwsSolutionsChecks } from 'cdk-nag';
+import { LogRetentionChecker } from '../lib/aspects';
 import { loadConfig } from '../lib/config';
 import { TaskApiStack } from '../lib/task-api-stack';
 import { TaskDataStack } from '../lib/task-data-stack';
@@ -15,3 +17,8 @@ new TaskApiStack(app, 'TaskApiStack', {
   table: data.table,
   attachments: data.attachments,
 });
+
+// 自分で決めたルール：ロググループの保存期間
+cdk.Aspects.of(app).add(new LogRetentionChecker());
+// AWS Solutions のルールで点検する（指摘があると synth が止まる）
+cdk.Validations.of(app).addPlugins(new AwsSolutionsChecks(app));

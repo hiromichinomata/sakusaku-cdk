@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import aws_cdk as cdk
+from cdk_nag import AwsSolutionsChecks
 
+from task_api.aspects import LogRetentionChecker
 from task_api.config import load_config
 from task_api.task_api_stack import TaskApiStack
 from task_api.task_data_stack import TaskDataStack
@@ -17,5 +19,8 @@ TaskApiStack(
     table=data.table,
     attachments=data.attachments,
 )
+
+cdk.Aspects.of(app).add(LogRetentionChecker())
+cdk.Validations.of(app).add_plugins(AwsSolutionsChecks(app))
 
 app.synth()

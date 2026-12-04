@@ -34,13 +34,18 @@ export class TaskApiStack extends cdk.Stack {
     super(scope, id, props);
 
     const { config, table, attachments } = props;
+    // キューとトピックへの TLS を使わない呼び出しを断る。
+    // Emulator の中の配信（キューから Lambda・SNS からキュー）は断られてしまうので、Emulator では付けない
+    const enforceSSL = config.emulatorEndpoint === undefined;
 
     // 通知のキューと、処理できなかったメッセージを置くデッドレターキュー
     const notificationsDlq = new sqs.Queue(this, 'NotificationsDlq', {
       retentionPeriod: cdk.Duration.days(14),
+      enforceSSL,
     });
     const notificationsQueue = new sqs.Queue(this, 'NotificationsQueue', {
       queueName: 'task-notifications',
+      enforceSSL,
       visibilityTimeout: cdk.Duration.seconds(60),
       retentionPeriod: cdk.Duration.days(4),
       deadLetterQueue: { queue: notificationsDlq, maxReceiveCount: 3 },
@@ -114,9 +119,14 @@ export class TaskApiStack extends cdk.Stack {
     });
 
     // 完了したタスクを、SNS で複数の受け手に配る
-    const taskCompletedTopic = new sns.Topic(this, 'TaskCompletedTopic');
+    const taskCompletedTopic = new sns.Topic(this, 'TaskCompletedTopic', { enforceSSL });
     const completedTasksQueue = new sqs.Queue(this, 'CompletedTasksQueue', {
       retentionPeriod: cdk.Duration.days(4),
+      enforceSSL,
+    });
+    cdk.Validations.of(completedTasksQueue).acknowledge({
+      id: 'AwsSolutions::AwsSolutions-SQS3',
+      reason: '配信を確かめるためのキューで、処理する Lambda がないのでデッドレターキューは要らない',
     });
     taskCompletedTopic.addSubscription(
       new subscriptions.SqsSubscription(completedTasksQueue, { rawMessageDelivery: true }),
@@ -184,6 +194,15 @@ export class TaskApiStack extends cdk.Stack {
       queryLanguage: sfn.QueryLanguage.JSONATA,
       definitionBody: sfn.DefinitionBody.fromChainable(findOverdue.next(expireEach)),
       timeout: cdk.Duration.minutes(5),
+      // 実行の記録をすべてログに残し、X-Ray でたどれるようにする
+      logs: {
+        destination: new logs.LogGroup(this, 'ExpireTasksStateMachineLogs', {
+          retention: logs.RetentionDays.ONE_MONTH,
+          removalPolicy: cdk.RemovalPolicy.DESTROY,
+        }),
+        level: sfn.LogLevel.ALL,
+      },
+      tracingEnabled: true,
     });
 
     // 毎日 0 時（日本時間）に、期限切れの処理を始める
@@ -204,6 +223,53 @@ export class TaskApiStack extends cdk.Stack {
       notificationsQueue,
       emulatorEndpoint: config.emulatorEndpoint,
     });
+
+    // cdk-nag の指摘のうち、理由があって受け入れるもの
+    const acknowledged: [string, string][] = [
+      [
+        'AwsSolutions-IAM5[Resource::TaskDataStack:ExportsOutputFnGetAttTasks0BA6A452ArnC774C3BE/index/*]',
+        'テーブルの grant は、インデックス（GSI）も読み書きできるようにする',
+      ],
+    ];
+    if (!enforceSSL) {
+      acknowledged.push(
+        ['AwsSolutions-SQS4', 'Emulator の中の配信は TLS を使わないので、Emulator でだけ外す'],
+        ['AwsSolutions-SNS3', 'Emulator の中の配信は TLS を使わないので、Emulator でだけ外す'],
+      );
+    }
+    for (const [id, reason] of acknowledged) {
+      cdk.Validations.of(this).acknowledge({ id: `AwsSolutions::${id}`, reason });
+    }
+    cdk.Validations.of(taskEventsFunction.role!).acknowledge({
+      id: 'AwsSolutions::AwsSolutions-IAM5[Resource::*]',
+      reason: 'ストリームの一覧（dynamodb:ListStreams）は、リソースを絞れない',
+    });
+    cdk.Validations.of(expireStateMachine).acknowledge({
+      id: 'AwsSolutions::AwsSolutions-IAM5[Resource::*]',
+      reason: 'X-Ray への書き込みは、リソースを絞れない',
+    });
+    cdk.Validations.of(expireStateMachine).acknowledge({
+      id: 'AwsSolutions::AwsSolutions-IAM5[Resource::<FindOverdueFunctionF0CEECA4.Arn>:*]',
+      reason: 'Lambda の版（バージョン）も呼べるように、CDK が付ける',
+    });
+    // CDK が作るカスタムリソース（イベントをロググループに書く許可を付ける）は、中身を変えられない
+    for (const child of this.node.children) {
+      if (
+        child.node.id === 'AWS679f53fac002430cb0da5b7982bd2287' ||
+        child.node.id.startsWith('EventsLogGroupPolicy')
+      ) {
+        for (const id of [
+          'AwsSolutions-L1',
+          'AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]',
+          'AwsSolutions-IAM5[Resource::*]',
+        ]) {
+          cdk.Validations.of(child).acknowledge({
+            id: `AwsSolutions::${id}`,
+            reason: 'CDK が作るカスタムリソースで、設定を変えられない',
+          });
+        }
+      }
+    }
 
     new cdk.CfnOutput(this, 'ApiId', { value: taskApi.restApiId });
     new cdk.CfnOutput(this, 'ApiUrl', { value: taskApi.url });

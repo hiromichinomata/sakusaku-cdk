@@ -51,6 +51,9 @@ class TaskDataStack(cdk.Stack):
             ],
         )
 
+        cdk.Validations.of(self.attachments).acknowledge(cdk.Acknowledgment(id="AwsSolutions::AwsSolutions-S1", reason="添付の読み書きは、署名付き URL を発行する Lambda のログに残す",
+        ))
+
         self.table = dynamodb.Table(
             self,
             "Tasks",
@@ -61,6 +64,9 @@ class TaskDataStack(cdk.Stack):
             stream=dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
             time_to_live_attribute="expiresAt",
             removal_policy=removal_policy,
+            point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True
+            ),
         )
         self.table.add_global_secondary_index(
             index_name="byStatusDue",

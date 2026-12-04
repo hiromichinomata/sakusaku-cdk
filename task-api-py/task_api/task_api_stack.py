@@ -37,11 +37,14 @@ class TaskApiStack(cdk.Stack):
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
+        enforce_ssl = config.emulator_endpoint is None
+
         # 通知のキューと、処理できなかったメッセージを置くデッドレターキュー
         notifications_dlq = sqs.Queue(
             self,
             "NotificationsDlq",
             retention_period=cdk.Duration.days(14),
+            enforce_ssl=enforce_ssl,
         )
         notifications_queue = sqs.Queue(
             self,
@@ -53,6 +56,7 @@ class TaskApiStack(cdk.Stack):
                 queue=notifications_dlq,
                 max_receive_count=3,
             ),
+            enforce_ssl=enforce_ssl,
         )
 
         # 通知先の設定（デプロイ前に put-settings.sh で入れておく）
@@ -133,12 +137,15 @@ class TaskApiStack(cdk.Stack):
         )
 
         # 完了したタスクを、SNS で複数の受け手に配る
-        task_completed_topic = sns.Topic(self, "TaskCompletedTopic")
+        task_completed_topic = sns.Topic(self, "TaskCompletedTopic", enforce_ssl=enforce_ssl)
         completed_tasks_queue = sqs.Queue(
             self,
             "CompletedTasksQueue",
             retention_period=cdk.Duration.days(4),
+            enforce_ssl=enforce_ssl,
         )
+        cdk.Validations.of(completed_tasks_queue).acknowledge(cdk.Acknowledgment(id="AwsSolutions::AwsSolutions-SQS3", reason="配信を確かめるためのキューで、処理する Lambda がないのでデッドレターキューは要らない",
+        ))
         task_completed_topic.add_subscription(
             subscriptions.SqsSubscription(
                 completed_tasks_queue, raw_message_delivery=True
@@ -233,6 +240,16 @@ class TaskApiStack(cdk.Stack):
                 find_overdue.next(expire_each)
             ),
             timeout=cdk.Duration.minutes(5),
+            logs=sfn.LogOptions(
+                destination=logs.LogGroup(
+                    self,
+                    "ExpireTasksStateMachineLogs",
+                    retention=logs.RetentionDays.ONE_MONTH,
+                    removal_policy=cdk.RemovalPolicy.DESTROY,
+                ),
+                level=sfn.LogLevel.ALL,
+            ),
+            tracing_enabled=True,
         )
 
         # 毎日 0 時（日本時間）に、期限切れの処理を始める
@@ -257,6 +274,42 @@ class TaskApiStack(cdk.Stack):
             notifications_queue=notifications_queue,
             emulator_endpoint=config.emulator_endpoint,
         )
+
+        acknowledged = [
+            (
+                "AwsSolutions-IAM5[Resource::TaskDataStack:ExportsOutputFnGetAttTasks0BA6A452ArnC774C3BE/index/*]",
+                "テーブルの grant は、インデックス（GSI）も読み書きできるようにする",
+            ),
+        ]
+        if not enforce_ssl:
+            acknowledged.extend(
+                [
+                    ("AwsSolutions-SQS4", "Emulator の中の配信は TLS を使わないので、Emulator でだけ外す"),
+                    ("AwsSolutions-SNS3", "Emulator の中の配信は TLS を使わないので、Emulator でだけ外す"),
+                ]
+            )
+        for nag_id, reason in acknowledged:
+            cdk.Validations.of(self).acknowledge(cdk.Acknowledgment(id=f"AwsSolutions::{nag_id}", reason=reason))
+
+        assert task_events_function.role is not None
+        cdk.Validations.of(task_events_function.role).acknowledge(cdk.Acknowledgment(id="AwsSolutions::AwsSolutions-IAM5[Resource::*]", reason="ストリームの一覧（dynamodb:ListStreams）は、リソースを絞れない",
+        ))
+        cdk.Validations.of(expire_state_machine).acknowledge(cdk.Acknowledgment(id="AwsSolutions::AwsSolutions-IAM5[Resource::*]", reason="X-Ray への書き込みは、リソースを絞れない",
+        ))
+        cdk.Validations.of(expire_state_machine).acknowledge(cdk.Acknowledgment(id="AwsSolutions::AwsSolutions-IAM5[Resource::<FindOverdueFunctionF0CEECA4.Arn>:*]", reason="Lambda の版（バージョン）も呼べるように、CDK が付ける",
+        ))
+        for child in self.node.children:
+            if (
+                child.node.id == "AWS679f53fac002430cb0da5b7982bd2287"
+                or child.node.id.startswith("EventsLogGroupPolicy")
+            ):
+                for nag_id in [
+                    "AwsSolutions-L1",
+                    "AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]",
+                    "AwsSolutions-IAM5[Resource::*]",
+                ]:
+                    cdk.Validations.of(child).acknowledge(cdk.Acknowledgment(id=f"AwsSolutions::{nag_id}", reason="CDK が作るカスタムリソースで、設定を変えられない",
+                    ))
 
         cdk.CfnOutput(self, "ApiId", value=task_api.rest_api_id)
         cdk.CfnOutput(self, "ApiUrl", value=task_api.url)

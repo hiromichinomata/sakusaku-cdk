@@ -7,6 +7,10 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
 import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
+import * as events from 'aws-cdk-lib/aws-events';
+import * as targets from 'aws-cdk-lib/aws-events-targets';
+import * as sns from 'aws-cdk-lib/aws-sns';
+import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
 
 export class TaskApiStack extends cdk.Stack {
@@ -50,6 +54,7 @@ export class TaskApiStack extends cdk.Stack {
     const table = new dynamodb.Table(this, 'Tasks', {
       partitionKey: { name: 'id', type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+      stream: dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
     });
 
     // 通知のキューと、処理できなかったメッセージを置くデッドレターキュー
@@ -131,6 +136,67 @@ export class TaskApiStack extends cdk.Stack {
     attachments.grantRead(attachmentsFunction);
     table.grantReadData(attachmentsFunction);
 
+    // タスクのイベントを流すイベントバス
+    const taskEventBus = new events.EventBus(this, 'TaskEventBus', {
+      eventBusName: 'task-events',
+    });
+
+    // テーブルの変更から、状態が変わったイベントを作る Lambda 関数
+    const taskEventsFunction = new nodejs.NodejsFunction(this, 'TaskEventsFunction', {
+      entry: 'lambda/task-events.ts',
+      runtime: lambda.Runtime.NODEJS_26_X,
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(10),
+      environment: {
+        EVENT_BUS_NAME: taskEventBus.eventBusName,
+      },
+      loggingFormat: lambda.LoggingFormat.JSON,
+    });
+    taskEventBus.grantPutEventsTo(taskEventsFunction);
+    taskEventsFunction.addEventSource(
+      new lambdaEventSources.DynamoEventSource(table, {
+        startingPosition: lambda.StartingPosition.LATEST,
+        batchSize: 10,
+        retryAttempts: 3,
+        reportBatchItemFailures: true,
+        // 更新（MODIFY）だけを受け取る。登録・削除では呼ばれない
+        filters: [lambda.FilterCriteria.filter({ eventName: lambda.FilterRule.isEqual('MODIFY') })],
+      }),
+    );
+
+    // すべてのタスクのイベントを、ログに残す（中身を見るため）
+    const taskEventsLog = new logs.LogGroup(this, 'TaskEventsLog', {
+      retention: logs.RetentionDays.ONE_WEEK,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+    new events.Rule(this, 'AllTaskEventsRule', {
+      eventBus: taskEventBus,
+      eventPattern: { source: ['task-api'] },
+      targets: [new targets.CloudWatchLogGroup(taskEventsLog)],
+    });
+
+    // 完了したタスクを、SNS で複数の受け手に配る
+    const taskCompletedTopic = new sns.Topic(this, 'TaskCompletedTopic');
+    const completedTasksQueue = new sqs.Queue(this, 'CompletedTasksQueue', {
+      retentionPeriod: cdk.Duration.days(4),
+    });
+    taskCompletedTopic.addSubscription(
+      new subscriptions.SqsSubscription(completedTasksQueue, { rawMessageDelivery: true }),
+    );
+    const notifyEmail = this.node.tryGetContext('notifyEmail');
+    if (notifyEmail) {
+      taskCompletedTopic.addSubscription(new subscriptions.EmailSubscription(notifyEmail));
+    }
+    new events.Rule(this, 'TaskCompletedRule', {
+      eventBus: taskEventBus,
+      eventPattern: {
+        source: ['task-api'],
+        detailType: ['TaskStatusChanged'],
+        detail: { to: ['done'] },
+      },
+      targets: [new targets.SnsTopic(taskCompletedTopic, { message: events.RuleTargetInput.fromEventPath('$.detail') })],
+    });
+
     // REST API
     const api = new apigateway.RestApi(this, 'TaskApi', {
       restApiName: 'task-api',
@@ -200,6 +266,9 @@ export class TaskApiStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'BucketName', { value: attachments.bucketName });
     new cdk.CfnOutput(this, 'QueueUrl', { value: notificationsQueue.queueUrl });
     new cdk.CfnOutput(this, 'DlqUrl', { value: notificationsDlq.queueUrl });
+    new cdk.CfnOutput(this, 'TaskEventsLogName', { value: taskEventsLog.logGroupName });
+    new cdk.CfnOutput(this, 'CompletedTasksQueueUrl', { value: completedTasksQueue.queueUrl });
+    new cdk.CfnOutput(this, 'TaskCompletedTopicArn', { value: taskCompletedTopic.topicArn });
     new cdk.CfnOutput(this, 'TasksLogGroupName', { value: tasksLogGroup.logGroupName });
   }
 }

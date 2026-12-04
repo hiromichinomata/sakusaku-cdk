@@ -194,3 +194,52 @@ def test_notifications_queue_has_dlq_and_partial_batch_failures():
             "FunctionResponseTypes": ["ReportBatchItemFailures"],
         },
     )
+
+
+def test_table_stream_filters_only_modify_events():
+    import json as _json
+
+    app = cdk.App()
+    stack = TaskApiStack(app, "TestStack")
+    template = Template.from_stack(stack)
+
+    template.has_resource_properties(
+        "AWS::DynamoDB::Table",
+        {"StreamSpecification": {"StreamViewType": "NEW_AND_OLD_IMAGES"}},
+    )
+    template.has_resource_properties(
+        "AWS::Lambda::EventSourceMapping",
+        {
+            "StartingPosition": "LATEST",
+            "FilterCriteria": {
+                "Filters": [{"Pattern": _json.dumps({"eventName": ["MODIFY"]}, separators=(",", ":"))}]
+            },
+        },
+    )
+
+
+def test_completed_task_events_route_to_sns():
+    app = cdk.App()
+    stack = TaskApiStack(app, "TestStack")
+    template = Template.from_stack(stack)
+
+    template.has_resource_properties(
+        "AWS::Events::Rule",
+        {
+            "EventPattern": {
+                "source": ["task-api"],
+                "detail-type": ["TaskStatusChanged"],
+                "detail": {"to": ["done"]},
+            },
+            "Targets": [
+                Match.object_like(
+                    {
+                        "Arn": {
+                            "Ref": Match.string_like_regexp("^TaskCompletedTopic")
+                        }
+                    }
+                )
+            ],
+        },
+    )
+    template.resource_count_is("AWS::SNS::Subscription", 1)

@@ -144,3 +144,33 @@ test('通知のキューは3回失敗したらデッドレターキューへ送�
     FunctionResponseTypes: ['ReportBatchItemFailures'],
   });
 });
+
+test('タスクのテーブルの変更は、更新だけが状態変化のイベントの Lambda に届く', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResourceProperties('AWS::DynamoDB::Table', {
+    StreamSpecification: { StreamViewType: 'NEW_AND_OLD_IMAGES' },
+  });
+  template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+    StartingPosition: 'LATEST',
+    FilterCriteria: { Filters: [{ Pattern: JSON.stringify({ eventName: ['MODIFY'] }) }] },
+  });
+});
+
+test('完了したタスクのイベントだけが SNS のトピックへ送られる', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResourceProperties('AWS::Events::Rule', {
+    EventPattern: {
+      source: ['task-api'],
+      'detail-type': ['TaskStatusChanged'],
+      detail: { to: ['done'] },
+    },
+    Targets: [Match.objectLike({ Arn: { Ref: Match.stringLikeRegexp('^TaskCompletedTopic') } })],
+  });
+  template.resourceCountIs('AWS::SNS::Subscription', 1);
+});

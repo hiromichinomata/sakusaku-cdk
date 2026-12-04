@@ -1,10 +1,14 @@
 import aws_cdk as cdk
 from aws_cdk import aws_apigateway as apigateway
 from aws_cdk import aws_dynamodb as dynamodb
+from aws_cdk import aws_events as events
+from aws_cdk import aws_events_targets as targets
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_lambda_event_sources as lambda_event_sources
 from aws_cdk import aws_s3 as s3
+from aws_cdk import aws_sns as sns
+from aws_cdk import aws_sns_subscriptions as subscriptions
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
@@ -59,6 +63,7 @@ class TaskApiStack(cdk.Stack):
                 name="id", type=dynamodb.AttributeType.STRING
             ),
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            stream=dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
         )
 
         # 通知のキューと、処理できなかったメッセージを置くデッドレターキュー
@@ -145,6 +150,88 @@ class TaskApiStack(cdk.Stack):
         attachments.grant_put(attachments_function)
         attachments.grant_read(attachments_function)
         table.grant_read_data(attachments_function)
+
+        # タスクのイベントを流すイベントバス
+        task_event_bus = events.EventBus(
+            self, "TaskEventBus", event_bus_name="task-events"
+        )
+
+        # テーブルの変更から、状態が変わったイベントを作る Lambda 関数
+        task_events_function = lambda_.Function(
+            self,
+            "TaskEventsFunction",
+            runtime=lambda_.Runtime.PYTHON_3_13,
+            handler="task_events.handler",
+            code=lambda_.Code.from_asset("lambda"),
+            memory_size=256,
+            timeout=cdk.Duration.seconds(10),
+            environment={"EVENT_BUS_NAME": task_event_bus.event_bus_name},
+            logging_format=lambda_.LoggingFormat.JSON,
+        )
+        task_event_bus.grant_put_events_to(task_events_function)
+        task_events_function.add_event_source(
+            lambda_event_sources.DynamoEventSource(
+                table,
+                starting_position=lambda_.StartingPosition.LATEST,
+                batch_size=10,
+                retry_attempts=3,
+                report_batch_item_failures=True,
+                filters=[
+                    lambda_.FilterCriteria.filter(
+                        {"eventName": lambda_.FilterRule.is_equal("MODIFY")}
+                    )
+                ],
+            )
+        )
+
+        # すべてのタスクのイベントを、ログに残す
+        task_events_log = logs.LogGroup(
+            self,
+            "TaskEventsLog",
+            retention=logs.RetentionDays.ONE_WEEK,
+            removal_policy=cdk.RemovalPolicy.DESTROY,
+        )
+        events.Rule(
+            self,
+            "AllTaskEventsRule",
+            event_bus=task_event_bus,
+            event_pattern=events.EventPattern(source=["task-api"]),
+            targets=[targets.CloudWatchLogGroup(task_events_log)],
+        )
+
+        # 完了したタスクを、SNS で複数の受け手に配る
+        task_completed_topic = sns.Topic(self, "TaskCompletedTopic")
+        completed_tasks_queue = sqs.Queue(
+            self,
+            "CompletedTasksQueue",
+            retention_period=cdk.Duration.days(4),
+        )
+        task_completed_topic.add_subscription(
+            subscriptions.SqsSubscription(
+                completed_tasks_queue, raw_message_delivery=True
+            )
+        )
+        notify_email = self.node.try_get_context("notifyEmail")
+        if notify_email:
+            task_completed_topic.add_subscription(
+                subscriptions.EmailSubscription(notify_email)
+            )
+        events.Rule(
+            self,
+            "TaskCompletedRule",
+            event_bus=task_event_bus,
+            event_pattern=events.EventPattern(
+                source=["task-api"],
+                detail_type=["TaskStatusChanged"],
+                detail={"to": ["done"]},
+            ),
+            targets=[
+                targets.SnsTopic(
+                    task_completed_topic,
+                    message=events.RuleTargetInput.from_event_path("$.detail"),
+                )
+            ],
+        )
 
         # REST API
         api = apigateway.RestApi(
@@ -236,6 +323,13 @@ class TaskApiStack(cdk.Stack):
         cdk.CfnOutput(self, "BucketName", value=attachments.bucket_name)
         cdk.CfnOutput(self, "QueueUrl", value=notifications_queue.queue_url)
         cdk.CfnOutput(self, "DlqUrl", value=notifications_dlq.queue_url)
+        cdk.CfnOutput(self, "TaskEventsLogName", value=task_events_log.log_group_name)
+        cdk.CfnOutput(
+            self, "CompletedTasksQueueUrl", value=completed_tasks_queue.queue_url
+        )
+        cdk.CfnOutput(
+            self, "TaskCompletedTopicArn", value=task_completed_topic.topic_arn
+        )
         cdk.CfnOutput(
             self, "TasksLogGroupName", value=tasks_log_group.log_group_name
         )

@@ -1,7 +1,6 @@
 import * as cdk from 'aws-cdk-lib/core';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
-import * as nodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as logs from 'aws-cdk-lib/aws-logs';
@@ -16,6 +15,7 @@ import * as sfnTasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
 import * as schedulerTargets from 'aws-cdk-lib/aws-scheduler-targets';
 import { Construct } from 'constructs';
+import { TaskFunction } from './task-function';
 
 export class TaskApiStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -47,11 +47,8 @@ export class TaskApiStack extends cdk.Stack {
     });
 
     // GET /health の Lambda 関数
-    const healthFunction = new nodejs.NodejsFunction(this, 'HealthFunction', {
+    const healthFunction = new TaskFunction(this, 'HealthFunction', {
       entry: 'lambda/health.ts',
-      runtime: lambda.Runtime.NODEJS_26_X,
-      memorySize: 256,
-      timeout: cdk.Duration.seconds(10),
     });
 
     // タスクを保存するテーブル
@@ -80,38 +77,23 @@ export class TaskApiStack extends cdk.Stack {
       deadLetterQueue: { queue: notificationsDlq, maxReceiveCount: 3 },
     });
 
-    // /tasks の Lambda 関数のログ（1か月で消す）
-    const tasksLogGroup = new logs.LogGroup(this, 'TasksFunctionLogs', {
-      retention: logs.RetentionDays.ONE_MONTH,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-    });
-
     // /tasks の Lambda 関数
-    const tasksFunction = new nodejs.NodejsFunction(this, 'TasksFunction', {
+    const tasksFunction = new TaskFunction(this, 'TasksFunction', {
       entry: 'lambda/tasks.ts',
-      runtime: lambda.Runtime.NODEJS_26_X,
-      memorySize: 256,
-      timeout: cdk.Duration.seconds(10),
       environment: {
         TABLE_NAME: table.tableName,
         QUEUE_URL: notificationsQueue.queueUrl,
       },
-      logGroup: tasksLogGroup,
-      loggingFormat: lambda.LoggingFormat.JSON,
     });
     table.grantReadWriteData(tasksFunction);
     notificationsQueue.grantSendMessages(tasksFunction);
 
     // キューから通知を受け取って処理する Lambda 関数
-    const notifierFunction = new nodejs.NodejsFunction(this, 'NotifierFunction', {
+    const notifierFunction = new TaskFunction(this, 'NotifierFunction', {
       entry: 'lambda/notifier.ts',
-      runtime: lambda.Runtime.NODEJS_26_X,
-      memorySize: 256,
-      timeout: cdk.Duration.seconds(10),
       environment: {
         TABLE_NAME: table.tableName,
       },
-      loggingFormat: lambda.LoggingFormat.JSON,
     });
     table.grantWriteData(notifierFunction);
     notifierFunction.addEventSource(
@@ -125,11 +107,8 @@ export class TaskApiStack extends cdk.Stack {
     const onEmulator = this.account === '000000000000';
 
     // 添付ファイルの署名付き URL を返す Lambda 関数
-    const attachmentsFunction = new nodejs.NodejsFunction(this, 'AttachmentsFunction', {
+    const attachmentsFunction = new TaskFunction(this, 'AttachmentsFunction', {
       entry: 'lambda/attachments.ts',
-      runtime: lambda.Runtime.NODEJS_26_X,
-      memorySize: 256,
-      timeout: cdk.Duration.seconds(10),
       environment: {
         BUCKET_NAME: attachments.bucketName,
         TABLE_NAME: table.tableName,
@@ -138,7 +117,6 @@ export class TaskApiStack extends cdk.Stack {
           AWS_LAMBDA_NODEJS_NO_GLOBAL_AWSLAMBDA: 'true',
         }),
       },
-      loggingFormat: lambda.LoggingFormat.JSON,
       // S3 の SDK（署名付き URL の部品を含む）はバンドルに入れる
       bundling: {
         externalModules: ['@aws-sdk/client-dynamodb', '@aws-sdk/lib-dynamodb'],
@@ -154,15 +132,11 @@ export class TaskApiStack extends cdk.Stack {
     });
 
     // テーブルの変更から、状態が変わったイベントを作る Lambda 関数
-    const taskEventsFunction = new nodejs.NodejsFunction(this, 'TaskEventsFunction', {
+    const taskEventsFunction = new TaskFunction(this, 'TaskEventsFunction', {
       entry: 'lambda/task-events.ts',
-      runtime: lambda.Runtime.NODEJS_26_X,
-      memorySize: 256,
-      timeout: cdk.Duration.seconds(10),
       environment: {
         EVENT_BUS_NAME: taskEventBus.eventBusName,
       },
-      loggingFormat: lambda.LoggingFormat.JSON,
     });
     taskEventBus.grantPutEventsTo(taskEventsFunction);
     taskEventsFunction.addEventSource(
@@ -210,16 +184,13 @@ export class TaskApiStack extends cdk.Stack {
     });
 
     // 期限切れのタスクを探す Lambda 関数
-    const findOverdueFunction = new nodejs.NodejsFunction(this, 'FindOverdueFunction', {
+    const findOverdueFunction = new TaskFunction(this, 'FindOverdueFunction', {
       entry: 'lambda/find-overdue.ts',
-      runtime: lambda.Runtime.NODEJS_26_X,
-      memorySize: 256,
       timeout: cdk.Duration.seconds(30),
       environment: {
         TABLE_NAME: table.tableName,
         INDEX_NAME: 'byStatusDue',
       },
-      loggingFormat: lambda.LoggingFormat.JSON,
     });
     table.grantReadData(findOverdueFunction);
 
@@ -348,6 +319,6 @@ export class TaskApiStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'CompletedTasksQueueUrl', { value: completedTasksQueue.queueUrl });
     new cdk.CfnOutput(this, 'TaskCompletedTopicArn', { value: taskCompletedTopic.topicArn });
     new cdk.CfnOutput(this, 'ExpireStateMachineArn', { value: expireStateMachine.stateMachineArn });
-    new cdk.CfnOutput(this, 'TasksLogGroupName', { value: tasksLogGroup.logGroupName });
+    new cdk.CfnOutput(this, 'TasksLogGroupName', { value: tasksFunction.logGroup.logGroupName });
   }
 }

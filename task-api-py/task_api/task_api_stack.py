@@ -4,17 +4,19 @@ from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_events as events
 from aws_cdk import aws_events_targets as targets
 from aws_cdk import aws_lambda as lambda_
-from aws_cdk import aws_logs as logs
 from aws_cdk import aws_lambda_event_sources as lambda_event_sources
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
-from aws_cdk import aws_sns as sns
-from aws_cdk import aws_sns_subscriptions as subscriptions
 from aws_cdk import aws_scheduler as scheduler
 from aws_cdk import aws_scheduler_targets as scheduler_targets
+from aws_cdk import aws_sns as sns
+from aws_cdk import aws_sns_subscriptions as subscriptions
 from aws_cdk import aws_sqs as sqs
 from aws_cdk import aws_stepfunctions as sfn
 from aws_cdk import aws_stepfunctions_tasks as sfn_tasks
 from constructs import Construct
+
+from task_api.task_function import TaskFunction
 
 
 class TaskApiStack(cdk.Stack):
@@ -49,14 +51,10 @@ class TaskApiStack(cdk.Stack):
         )
 
         # GET /health の Lambda 関数
-        health_function = lambda_.Function(
+        health_function = TaskFunction(
             self,
             "HealthFunction",
-            runtime=lambda_.Runtime.PYTHON_3_13,
             handler="health.handler",
-            code=lambda_.Code.from_asset("lambda"),
-            memory_size=256,
-            timeout=cdk.Duration.seconds(10),
         )
 
         # タスクを保存するテーブル
@@ -99,44 +97,25 @@ class TaskApiStack(cdk.Stack):
             ),
         )
 
-        # /tasks の Lambda 関数のログ（1か月で消す）
-        tasks_log_group = logs.LogGroup(
-            self,
-            "TasksFunctionLogs",
-            retention=logs.RetentionDays.ONE_MONTH,
-            removal_policy=cdk.RemovalPolicy.DESTROY,
-        )
-
         # /tasks の Lambda 関数
-        tasks_function = lambda_.Function(
+        tasks_function = TaskFunction(
             self,
             "TasksFunction",
-            runtime=lambda_.Runtime.PYTHON_3_13,
             handler="tasks.handler",
-            code=lambda_.Code.from_asset("lambda"),
-            memory_size=256,
-            timeout=cdk.Duration.seconds(10),
             environment={
                 "TABLE_NAME": table.table_name,
                 "QUEUE_URL": notifications_queue.queue_url,
             },
-            log_group=tasks_log_group,
-            logging_format=lambda_.LoggingFormat.JSON,
         )
         table.grant_read_write_data(tasks_function)
         notifications_queue.grant_send_messages(tasks_function)
 
         # キューから通知を受け取って処理する Lambda 関数
-        notifier_function = lambda_.Function(
+        notifier_function = TaskFunction(
             self,
             "NotifierFunction",
-            runtime=lambda_.Runtime.PYTHON_3_13,
             handler="notifier.handler",
-            code=lambda_.Code.from_asset("lambda"),
-            memory_size=256,
-            timeout=cdk.Duration.seconds(10),
             environment={"TABLE_NAME": table.table_name},
-            logging_format=lambda_.LoggingFormat.JSON,
         )
         table.grant_write_data(notifier_function)
         notifier_function.add_event_source(
@@ -148,19 +127,14 @@ class TaskApiStack(cdk.Stack):
         )
 
         # 添付ファイルの署名付き URL を返す Lambda 関数
-        attachments_function = lambda_.Function(
+        attachments_function = TaskFunction(
             self,
             "AttachmentsFunction",
-            runtime=lambda_.Runtime.PYTHON_3_13,
             handler="attachments.handler",
-            code=lambda_.Code.from_asset("lambda"),
-            memory_size=256,
-            timeout=cdk.Duration.seconds(10),
             environment={
                 "BUCKET_NAME": attachments.bucket_name,
                 "TABLE_NAME": table.table_name,
             },
-            logging_format=lambda_.LoggingFormat.JSON,
         )
         attachments.grant_put(attachments_function)
         attachments.grant_read(attachments_function)
@@ -172,16 +146,11 @@ class TaskApiStack(cdk.Stack):
         )
 
         # テーブルの変更から、状態が変わったイベントを作る Lambda 関数
-        task_events_function = lambda_.Function(
+        task_events_function = TaskFunction(
             self,
             "TaskEventsFunction",
-            runtime=lambda_.Runtime.PYTHON_3_13,
             handler="task_events.handler",
-            code=lambda_.Code.from_asset("lambda"),
-            memory_size=256,
-            timeout=cdk.Duration.seconds(10),
             environment={"EVENT_BUS_NAME": task_event_bus.event_bus_name},
-            logging_format=lambda_.LoggingFormat.JSON,
         )
         task_event_bus.grant_put_events_to(task_events_function)
         task_events_function.add_event_source(
@@ -249,19 +218,15 @@ class TaskApiStack(cdk.Stack):
         )
 
         # 期限切れのタスクを探す Lambda 関数
-        find_overdue_function = lambda_.Function(
+        find_overdue_function = TaskFunction(
             self,
             "FindOverdueFunction",
-            runtime=lambda_.Runtime.PYTHON_3_13,
             handler="find_overdue.handler",
-            code=lambda_.Code.from_asset("lambda"),
-            memory_size=256,
             timeout=cdk.Duration.seconds(30),
             environment={
                 "TABLE_NAME": table.table_name,
                 "INDEX_NAME": "byStatusDue",
             },
-            logging_format=lambda_.LoggingFormat.JSON,
         )
         table.grant_read_data(find_overdue_function)
 
@@ -389,7 +354,6 @@ class TaskApiStack(cdk.Stack):
             "BodyValidator",
             validate_request_body=True,
         )
-        # 検証で弾いたときの返事に、どこが違うかを入れる
         api.add_gateway_response(
             "BadRequestBody",
             type=apigateway.ResponseType.BAD_REQUEST_BODY,
@@ -439,5 +403,5 @@ class TaskApiStack(cdk.Stack):
             self, "ExpireStateMachineArn", value=expire_state_machine.state_machine_arn
         )
         cdk.CfnOutput(
-            self, "TasksLogGroupName", value=tasks_log_group.log_group_name
+            self, "TasksLogGroupName", value=tasks_function.log_group.log_group_name
         )

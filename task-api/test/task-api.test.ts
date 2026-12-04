@@ -1,0 +1,27 @@
+import * as cdk from 'aws-cdk-lib/core';
+import { Template } from 'aws-cdk-lib/assertions';
+import { TaskApiStack } from '../lib/task-api-stack';
+
+test('添付ファイルのバケットはバージョニングが有効', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResourceProperties('AWS::S3::Bucket', {
+    VersioningConfiguration: { Status: 'Enabled' },
+  });
+});
+
+test('添付ファイルのバケットは S3 管理のキーで暗号化する', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResourceProperties('AWS::S3::Bucket', {
+    BucketEncryption: {
+      ServerSideEncryptionConfiguration: [
+        { ServerSideEncryptionByDefault: { SSEAlgorithm: 'AES256' } },
+      ],
+    },
+  });
+});

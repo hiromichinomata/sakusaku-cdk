@@ -183,6 +183,28 @@ describe('通知の設定', () => {
   });
 });
 
+describe('運用', () => {
+  test('通知のデッドレターキューに1件でも入ったら、アラームのトピックへ知らせる', () => {
+    const topic = new Capture();
+    template.hasResourceProperties('AWS::CloudWatch::Alarm', {
+      MetricName: 'ApproximateNumberOfMessagesVisible',
+      Threshold: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      AlarmActions: [{ Ref: topic }],
+    });
+    expect(topic.asString()).toMatch(/^AlarmTopic/);
+  });
+
+  test('アラームは3つで、どれも鳴ったときと戻ったときに知らせる', () => {
+    const alarms = template.findResources('AWS::CloudWatch::Alarm');
+    expect(Object.keys(alarms)).toHaveLength(3);
+    for (const alarm of Object.values(alarms)) {
+      expect(alarm.Properties.AlarmActions).toHaveLength(1);
+      expect(alarm.Properties.OKActions).toHaveLength(1);
+    }
+  });
+});
+
 describe('定期実行', () => {
   test('期限切れのタスクを、毎日0時（日本時間）に Step Functions で処理する', () => {
     dataTemplate.hasResourceProperties('AWS::DynamoDB::Table', {

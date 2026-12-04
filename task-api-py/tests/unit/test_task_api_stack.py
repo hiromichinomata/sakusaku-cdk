@@ -312,3 +312,19 @@ def test_notifier_lambda_can_read_channel_param_and_webhook_secret(template: Tem
             },
         },
     )
+
+
+def test_alarms_and_dashboard_exist(template: Template):
+    template.resource_count_is("AWS::CloudWatch::Alarm", 3)
+    template.has_resource_properties(
+        "AWS::CloudWatch::Dashboard", {"DashboardName": "task-api-dev"}
+    )
+
+
+def test_xray_tracing_is_enabled(template: Template):
+    template.has_resource_properties(
+        "AWS::Lambda::Function", {"TracingConfig": {"Mode": "Active"}}
+    )
+    template.has_resource_properties(
+        "AWS::ApiGateway::Stage", {"TracingEnabled": True}
+    )

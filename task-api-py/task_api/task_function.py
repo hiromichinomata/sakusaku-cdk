@@ -48,7 +48,14 @@ class TaskFunction(lambda_.Function):
             logging_format=logging_format,
             log_group=log_group,
             role=role,
+            tracing=lambda_.Tracing.ACTIVE,
             **kwargs,
+        )
+        cdk.Validations.of(role).acknowledge(
+            cdk.Acknowledgment(
+                id="AwsSolutions::AwsSolutions-IAM5[Resource::*]",
+                reason="X-Ray への書き込みは、リソースを絞れない",
+            )
         )
         cdk.Validations.of(self).acknowledge(
             cdk.Acknowledgment(

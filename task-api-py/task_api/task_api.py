@@ -101,6 +101,7 @@ class TaskApi(Construct):
                     user=True,
                 ),
                 logging_level=apigateway.MethodLoggingLevel.ERROR,
+                tracing_enabled=True,
             ),
             cloud_watch_role=True,
         )
@@ -207,3 +208,11 @@ class TaskApi(Construct):
     def metric_server_errors(self, **kwargs) -> cloudwatch.Metric:
         """サーバー側のエラー（5XX）の数。アラームに使う"""
         return self._api.metric_server_error(**kwargs)
+
+    def metric_requests(self, **kwargs) -> cloudwatch.Metric:
+        """リクエストの数"""
+        return self._api.metric_count(**kwargs)
+
+    def metric_latency(self, **kwargs) -> cloudwatch.Metric:
+        """リクエストを受けてから返すまでの時間（ミリ秒）"""
+        return self._api.metric_latency(**kwargs)

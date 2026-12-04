@@ -1,4 +1,6 @@
 import aws_cdk as cdk
+from aws_cdk import aws_cloudwatch as cloudwatch
+from aws_cdk import aws_cloudwatch_actions as cloudwatch_actions
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_events as events
 from aws_cdk import aws_events_targets as targets
@@ -311,6 +313,104 @@ class TaskApiStack(cdk.Stack):
                     cdk.Validations.of(child).acknowledge(cdk.Acknowledgment(id=f"AwsSolutions::{nag_id}", reason="CDK が作るカスタムリソースで、設定を変えられない",
                     ))
 
+        # アラームの知らせ先。cdk deploy -c alarmEmail=… でメールも送る
+        alarm_topic = sns.Topic(self, "AlarmTopic", enforce_ssl=enforce_ssl)
+        alarm_email = self.node.try_get_context("alarmEmail")
+        if alarm_email:
+            alarm_topic.add_subscription(subscriptions.EmailSubscription(alarm_email))
+
+        dlq_alarm = notifications_dlq.metric_approximate_number_of_messages_visible(
+            period=cdk.Duration.minutes(1),
+            statistic=cloudwatch.Stats.MAXIMUM,
+        ).create_alarm(
+            self,
+            "NotificationsDlqAlarm",
+            alarm_description="Notifications are waiting in the dead-letter queue",
+            threshold=1,
+            evaluation_periods=1,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+        )
+        server_error_alarm = task_api.metric_server_errors(
+            period=cdk.Duration.minutes(5),
+            statistic=cloudwatch.Stats.SUM,
+        ).create_alarm(
+            self,
+            "ApiServerErrorAlarm",
+            alarm_description="The task API returned 5XX errors",
+            threshold=1,
+            evaluation_periods=1,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+        )
+        notifier_error_logs = notifier_function.log_group.add_metric_filter(
+            "ErrorLogs",
+            filter_pattern=logs.FilterPattern.string_value("$.level", "=", "ERROR"),
+            metric_namespace="TaskApi",
+            metric_name="NotifierErrorLogs",
+            metric_value="1",
+        ).metric(period=cdk.Duration.minutes(1), statistic=cloudwatch.Stats.SUM)
+        notifier_error_alarm = notifier_error_logs.create_alarm(
+            self,
+            "NotifierErrorLogsAlarm",
+            alarm_description="The notifier wrote ERROR logs",
+            threshold=1,
+            evaluation_periods=1,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+        )
+        alarms = [dlq_alarm, server_error_alarm, notifier_error_alarm]
+        for alarm in alarms:
+            alarm.add_alarm_action(cloudwatch_actions.SnsAction(alarm_topic))
+            alarm.add_ok_action(cloudwatch_actions.SnsAction(alarm_topic))
+
+        cloudwatch.Dashboard(
+            self,
+            "Dashboard",
+            dashboard_name=f"task-api-{config.env_name}",
+            default_interval=cdk.Duration.hours(3),
+            widgets=[
+                [
+                    cloudwatch.AlarmStatusWidget(
+                        title="Alarms", alarms=alarms, width=24, height=3
+                    )
+                ],
+                [
+                    cloudwatch.GraphWidget(
+                        title="API requests and 5XX",
+                        left=[task_api.metric_requests(statistic=cloudwatch.Stats.SUM)],
+                        right=[task_api.metric_server_errors(statistic=cloudwatch.Stats.SUM)],
+                    ),
+                    cloudwatch.GraphWidget(
+                        title="API latency (p90)",
+                        left=[task_api.metric_latency(statistic=cloudwatch.Stats.p(90))],
+                    ),
+                ],
+                [
+                    cloudwatch.GraphWidget(
+                        title="Notification queues",
+                        left=[
+                            notifications_queue.metric_approximate_number_of_messages_visible(),
+                            notifications_dlq.metric_approximate_number_of_messages_visible(),
+                        ],
+                    ),
+                    cloudwatch.GraphWidget(
+                        title="Notifier function",
+                        left=[
+                            notifier_function.metric_invocations(),
+                            notifier_function.metric_errors(),
+                        ],
+                        right=[
+                            notifier_function.metric_duration(
+                                statistic=cloudwatch.Stats.p(90)
+                            )
+                        ],
+                    ),
+                ],
+            ],
+        )
+
+        cdk.CfnOutput(self, "AlarmTopicArn", value=alarm_topic.topic_arn)
         cdk.CfnOutput(self, "ApiId", value=task_api.rest_api_id)
         cdk.CfnOutput(self, "ApiUrl", value=task_api.url)
         cdk.CfnOutput(self, "TableName", value=table.table_name)

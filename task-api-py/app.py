@@ -20,6 +20,8 @@ TaskApiStack(
     attachments=data.attachments,
 )
 
+cdk.Tags.of(app).add("project", "task-api")
+cdk.Tags.of(app).add("environment", config.env_name)
 cdk.Aspects.of(app).add(LogRetentionChecker())
 cdk.Validations.of(app).add_plugins(AwsSolutionsChecks(app))
 

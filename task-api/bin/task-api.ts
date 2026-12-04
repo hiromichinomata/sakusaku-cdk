@@ -18,6 +18,10 @@ new TaskApiStack(app, 'TaskApiStack', {
   attachments: data.attachments,
 });
 
+// すべてのリソースにタグを付ける（請求をアプリと環境ごとに分けて見る）
+cdk.Tags.of(app).add('project', 'task-api');
+cdk.Tags.of(app).add('environment', config.envName);
+
 // 自分で決めたルール：ロググループの保存期間
 cdk.Aspects.of(app).add(new LogRetentionChecker());
 // AWS Solutions のルールで点検する（指摘があると synth が止まる）

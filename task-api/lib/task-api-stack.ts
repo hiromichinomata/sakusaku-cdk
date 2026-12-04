@@ -11,6 +11,8 @@ import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as cloudwatchActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
 import * as sfnTasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
@@ -223,6 +225,98 @@ export class TaskApiStack extends cdk.Stack {
       notificationsQueue,
       emulatorEndpoint: config.emulatorEndpoint,
     });
+
+    // アラームの知らせ先。cdk deploy -c alarmEmail=… でメールも送る
+    const alarmTopic = new sns.Topic(this, 'AlarmTopic', { enforceSSL });
+    const alarmEmail = this.node.tryGetContext('alarmEmail');
+    if (alarmEmail) {
+      alarmTopic.addSubscription(new subscriptions.EmailSubscription(alarmEmail));
+    }
+
+    // 処理できなかった通知が、デッドレターキューに1件でも入ったら
+    const dlqAlarm = notificationsDlq
+      .metricApproximateNumberOfMessagesVisible({
+        period: cdk.Duration.minutes(1),
+        statistic: cloudwatch.Stats.MAXIMUM,
+      })
+      .createAlarm(this, 'NotificationsDlqAlarm', {
+        alarmDescription: 'Notifications are waiting in the dead-letter queue',
+        threshold: 1,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+
+    // API が 5XX を返したら
+    const serverErrorAlarm = taskApi
+      .metricServerErrors({ period: cdk.Duration.minutes(5), statistic: cloudwatch.Stats.SUM })
+      .createAlarm(this, 'ApiServerErrorAlarm', {
+        alarmDescription: 'The task API returned 5XX errors',
+        threshold: 1,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+
+    // 通知の Lambda が ERROR のログを書いたら（第7章の JSON ログの level を数える）
+    const notifierErrorLogs = notifierFunction.logGroup
+      .addMetricFilter('ErrorLogs', {
+        filterPattern: logs.FilterPattern.stringValue('$.level', '=', 'ERROR'),
+        metricNamespace: 'TaskApi',
+        metricName: 'NotifierErrorLogs',
+        metricValue: '1',
+      })
+      .metric({ period: cdk.Duration.minutes(1), statistic: cloudwatch.Stats.SUM });
+    const notifierErrorAlarm = notifierErrorLogs.createAlarm(this, 'NotifierErrorLogsAlarm', {
+      alarmDescription: 'The notifier wrote ERROR logs',
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    });
+
+    const alarms = [dlqAlarm, serverErrorAlarm, notifierErrorAlarm];
+    for (const alarm of alarms) {
+      alarm.addAlarmAction(new cloudwatchActions.SnsAction(alarmTopic));
+      alarm.addOkAction(new cloudwatchActions.SnsAction(alarmTopic));
+    }
+
+    // ダッシュボード（タイトルは英語。Emulator はテンプレートの日本語を ? にする）
+    new cloudwatch.Dashboard(this, 'Dashboard', {
+      dashboardName: `task-api-${config.envName}`,
+      defaultInterval: cdk.Duration.hours(3),
+      widgets: [
+        [
+          new cloudwatch.AlarmStatusWidget({ title: 'Alarms', alarms, width: 24, height: 3 }),
+        ],
+        [
+          new cloudwatch.GraphWidget({
+            title: 'API requests and 5XX',
+            left: [taskApi.metricRequests({ statistic: cloudwatch.Stats.SUM })],
+            right: [taskApi.metricServerErrors({ statistic: cloudwatch.Stats.SUM })],
+          }),
+          new cloudwatch.GraphWidget({
+            title: 'API latency (p90)',
+            left: [taskApi.metricLatency({ statistic: cloudwatch.Stats.p(90) })],
+          }),
+        ],
+        [
+          new cloudwatch.GraphWidget({
+            title: 'Notification queues',
+            left: [
+              notificationsQueue.metricApproximateNumberOfMessagesVisible(),
+              notificationsDlq.metricApproximateNumberOfMessagesVisible(),
+            ],
+          }),
+          new cloudwatch.GraphWidget({
+            title: 'Notifier function',
+            left: [notifierFunction.metricInvocations(), notifierFunction.metricErrors()],
+            right: [notifierFunction.metricDuration({ statistic: cloudwatch.Stats.p(90) })],
+          }),
+        ],
+      ],
+    });
+    new cdk.CfnOutput(this, 'AlarmTopicArn', { value: alarmTopic.topicArn });
 
     // cdk-nag の指摘のうち、理由があって受け入れるもの
     const acknowledged: [string, string][] = [

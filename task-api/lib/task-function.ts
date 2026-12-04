@@ -18,6 +18,10 @@ export class TaskFunction extends nodejs.NodejsFunction {
       assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
     });
     logGroup.grantWrite(role);
+    cdk.Validations.of(role).acknowledge({
+      id: 'AwsSolutions::AwsSolutions-IAM5[Resource::*]',
+      reason: 'X-Ray への書き込みは、リソースを絞れない',
+    });
     super(scope, id, {
       runtime: lambda.Runtime.NODEJS_26_X,
       role,
@@ -25,6 +29,8 @@ export class TaskFunction extends nodejs.NodejsFunction {
       timeout: cdk.Duration.seconds(10),
       loggingFormat: lambda.LoggingFormat.JSON,
       logGroup,
+      // X-Ray に、呼び出しの流れと時間を送る
+      tracing: lambda.Tracing.ACTIVE,
       ...props,
     });
   }

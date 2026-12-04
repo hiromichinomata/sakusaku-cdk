@@ -101,6 +101,8 @@ export class TaskApi extends Construct {
         accessLogDestination: new apigateway.LogGroupLogDestination(accessLog),
         accessLogFormat: apigateway.AccessLogFormat.jsonWithStandardFields(),
         loggingLevel: apigateway.MethodLoggingLevel.ERROR,
+        // X-Ray で、API Gateway から Lambda までの流れをたどる
+        tracingEnabled: true,
       },
       // 実行ログを書くための、アカウントに1つのロール
       cloudWatchRole: true,
@@ -193,5 +195,15 @@ export class TaskApi extends Construct {
   /** サーバー側のエラー（5XX）の数。アラームに使う */
   public metricServerErrors(props?: cloudwatch.MetricOptions): cloudwatch.Metric {
     return this.api.metricServerError(props);
+  }
+
+  /** リクエストの数 */
+  public metricRequests(props?: cloudwatch.MetricOptions): cloudwatch.Metric {
+    return this.api.metricCount(props);
+  }
+
+  /** リクエストを受けてから返すまでの時間（ミリ秒） */
+  public metricLatency(props?: cloudwatch.MetricOptions): cloudwatch.Metric {
+    return this.api.metricLatency(props);
   }
 }

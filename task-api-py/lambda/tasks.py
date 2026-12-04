@@ -17,6 +17,10 @@ def _table():
     return boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
 
 
+def _sqs():
+    return boto3.client("sqs")
+
+
 class HttpError(Exception):
     """呼び出し側に返すエラー（ステータスコードつき）"""
 
@@ -78,6 +82,13 @@ def _route(event: dict) -> dict:
             "updatedAt": now,
         }
         _table().put_item(Item=task)
+        # 通知は後回しにする（キューに入れるだけで、すぐに返事をする）
+        _sqs().send_message(
+            QueueUrl=os.environ["QUEUE_URL"],
+            MessageBody=json.dumps(
+                {"type": "task.created", "taskId": task["id"], "title": task["title"]}
+            ),
+        )
         logger.info({"action": "task.created", "taskId": task["id"]})
         return _json(201, task)
 

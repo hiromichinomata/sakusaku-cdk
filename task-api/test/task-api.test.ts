@@ -129,3 +129,18 @@ test('添付のバケットはスタックと一緒に消え、公開されず�
   });
   template.resourceCountIs('Custom::S3AutoDeleteObjects', 1);
 });
+
+test('通知のキューは3回失敗したらデッドレターキューへ送り、失敗した分だけをやり直す', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResourceProperties('AWS::SQS::Queue', {
+    VisibilityTimeout: 60,
+    RedrivePolicy: { maxReceiveCount: 3, deadLetterTargetArn: Match.anyValue() },
+  });
+  template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+    BatchSize: 10,
+    FunctionResponseTypes: ['ReportBatchItemFailures'],
+  });
+});

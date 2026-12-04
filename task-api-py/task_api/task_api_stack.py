@@ -3,7 +3,9 @@ from aws_cdk import aws_apigateway as apigateway
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
+from aws_cdk import aws_lambda_event_sources as lambda_event_sources
 from aws_cdk import aws_s3 as s3
+from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
 
@@ -59,6 +61,24 @@ class TaskApiStack(cdk.Stack):
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
         )
 
+        # 通知のキューと、処理できなかったメッセージを置くデッドレターキュー
+        notifications_dlq = sqs.Queue(
+            self,
+            "NotificationsDlq",
+            retention_period=cdk.Duration.days(14),
+        )
+        notifications_queue = sqs.Queue(
+            self,
+            "NotificationsQueue",
+            queue_name="task-notifications",
+            visibility_timeout=cdk.Duration.seconds(60),
+            retention_period=cdk.Duration.days(4),
+            dead_letter_queue=sqs.DeadLetterQueue(
+                queue=notifications_dlq,
+                max_receive_count=3,
+            ),
+        )
+
         # /tasks の Lambda 関数のログ（1か月で消す）
         tasks_log_group = logs.LogGroup(
             self,
@@ -76,11 +96,36 @@ class TaskApiStack(cdk.Stack):
             code=lambda_.Code.from_asset("lambda"),
             memory_size=256,
             timeout=cdk.Duration.seconds(10),
-            environment={"TABLE_NAME": table.table_name},
+            environment={
+                "TABLE_NAME": table.table_name,
+                "QUEUE_URL": notifications_queue.queue_url,
+            },
             log_group=tasks_log_group,
             logging_format=lambda_.LoggingFormat.JSON,
         )
         table.grant_read_write_data(tasks_function)
+        notifications_queue.grant_send_messages(tasks_function)
+
+        # キューから通知を受け取って処理する Lambda 関数
+        notifier_function = lambda_.Function(
+            self,
+            "NotifierFunction",
+            runtime=lambda_.Runtime.PYTHON_3_13,
+            handler="notifier.handler",
+            code=lambda_.Code.from_asset("lambda"),
+            memory_size=256,
+            timeout=cdk.Duration.seconds(10),
+            environment={"TABLE_NAME": table.table_name},
+            logging_format=lambda_.LoggingFormat.JSON,
+        )
+        table.grant_write_data(notifier_function)
+        notifier_function.add_event_source(
+            lambda_event_sources.SqsEventSource(
+                notifications_queue,
+                batch_size=10,
+                report_batch_item_failures=True,
+            )
+        )
 
         # 添付ファイルの署名付き URL を返す Lambda 関数
         attachments_function = lambda_.Function(
@@ -189,6 +234,8 @@ class TaskApiStack(cdk.Stack):
         cdk.CfnOutput(self, "ApiUrl", value=api.url)
         cdk.CfnOutput(self, "TableName", value=table.table_name)
         cdk.CfnOutput(self, "BucketName", value=attachments.bucket_name)
+        cdk.CfnOutput(self, "QueueUrl", value=notifications_queue.queue_url)
+        cdk.CfnOutput(self, "DlqUrl", value=notifications_dlq.queue_url)
         cdk.CfnOutput(
             self, "TasksLogGroupName", value=tasks_log_group.log_group_name
         )

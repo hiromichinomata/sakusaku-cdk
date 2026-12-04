@@ -170,3 +170,27 @@ def test_attachments_bucket_security_lifecycle_and_cors():
         },
     )
     template.resource_count_is("Custom::S3AutoDeleteObjects", 1)
+
+
+def test_notifications_queue_has_dlq_and_partial_batch_failures():
+    app = cdk.App()
+    stack = TaskApiStack(app, "TestStack")
+    template = Template.from_stack(stack)
+
+    template.has_resource_properties(
+        "AWS::SQS::Queue",
+        {
+            "VisibilityTimeout": 60,
+            "RedrivePolicy": {
+                "maxReceiveCount": 3,
+                "deadLetterTargetArn": Match.any_value(),
+            },
+        },
+    )
+    template.has_resource_properties(
+        "AWS::Lambda::EventSourceMapping",
+        {
+            "BatchSize": 10,
+            "FunctionResponseTypes": ["ReportBatchItemFailures"],
+        },
+    )

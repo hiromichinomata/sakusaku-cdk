@@ -5,6 +5,8 @@ import * as nodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
+import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
 import { Construct } from 'constructs';
 
 export class TaskApiStack extends cdk.Stack {
@@ -50,6 +52,17 @@ export class TaskApiStack extends cdk.Stack {
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
     });
 
+    // 通知のキューと、処理できなかったメッセージを置くデッドレターキュー
+    const notificationsDlq = new sqs.Queue(this, 'NotificationsDlq', {
+      retentionPeriod: cdk.Duration.days(14),
+    });
+    const notificationsQueue = new sqs.Queue(this, 'NotificationsQueue', {
+      queueName: 'task-notifications',
+      visibilityTimeout: cdk.Duration.seconds(60),
+      retentionPeriod: cdk.Duration.days(4),
+      deadLetterQueue: { queue: notificationsDlq, maxReceiveCount: 3 },
+    });
+
     // /tasks の Lambda 関数のログ（1か月で消す）
     const tasksLogGroup = new logs.LogGroup(this, 'TasksFunctionLogs', {
       retention: logs.RetentionDays.ONE_MONTH,
@@ -64,11 +77,32 @@ export class TaskApiStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(10),
       environment: {
         TABLE_NAME: table.tableName,
+        QUEUE_URL: notificationsQueue.queueUrl,
       },
       logGroup: tasksLogGroup,
       loggingFormat: lambda.LoggingFormat.JSON,
     });
     table.grantReadWriteData(tasksFunction);
+    notificationsQueue.grantSendMessages(tasksFunction);
+
+    // キューから通知を受け取って処理する Lambda 関数
+    const notifierFunction = new nodejs.NodejsFunction(this, 'NotifierFunction', {
+      entry: 'lambda/notifier.ts',
+      runtime: lambda.Runtime.NODEJS_26_X,
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(10),
+      environment: {
+        TABLE_NAME: table.tableName,
+      },
+      loggingFormat: lambda.LoggingFormat.JSON,
+    });
+    table.grantWriteData(notifierFunction);
+    notifierFunction.addEventSource(
+      new lambdaEventSources.SqsEventSource(notificationsQueue, {
+        batchSize: 10,
+        reportBatchItemFailures: true,
+      }),
+    );
 
     // Emulator（アカウント 000000000000）に deploy するときだけ使う設定
     const onEmulator = this.account === '000000000000';
@@ -164,6 +198,8 @@ export class TaskApiStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ApiUrl', { value: api.url });
     new cdk.CfnOutput(this, 'TableName', { value: table.tableName });
     new cdk.CfnOutput(this, 'BucketName', { value: attachments.bucketName });
+    new cdk.CfnOutput(this, 'QueueUrl', { value: notificationsQueue.queueUrl });
+    new cdk.CfnOutput(this, 'DlqUrl', { value: notificationsDlq.queueUrl });
     new cdk.CfnOutput(this, 'TasksLogGroupName', { value: tasksLogGroup.logGroupName });
   }
 }

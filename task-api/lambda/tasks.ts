@@ -9,9 +9,12 @@ import {
   ScanCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
+import { SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 
 const TABLE_NAME = process.env.TABLE_NAME!;
+const QUEUE_URL = process.env.QUEUE_URL!;
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const sqs = new SQSClient({});
 
 type Task = {
   id: string;
@@ -73,6 +76,13 @@ async function route(event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult
       const now = new Date().toISOString();
       const task: Task = { id: randomUUID(), title, status: 'todo', createdAt: now, updatedAt: now };
       await db.send(new PutCommand({ TableName: TABLE_NAME, Item: task }));
+      // 通知は後回しにする（キューに入れるだけで、すぐに返事をする）
+      await sqs.send(
+        new SendMessageCommand({
+          QueueUrl: QUEUE_URL,
+          MessageBody: JSON.stringify({ type: 'task.created', taskId: task.id, title: task.title }),
+        }),
+      );
       console.info({ action: 'task.created', taskId: task.id });
       return json(201, task);
     }

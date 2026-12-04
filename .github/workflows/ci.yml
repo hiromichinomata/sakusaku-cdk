@@ -1,0 +1,119 @@
+# プッシュとプルリクエストで、テスト・synth・cdk-nag・統合テストを回す（第20章）
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 何も書かないと広い権限になるので、読み取りだけにしておく
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: テスト・synth・cdk-nag
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: task-api
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: task-api/package-lock.json
+      - run: npm ci
+      - name: 型の検査
+        run: npx tsc --noEmit
+      - name: テンプレートのテスト（cdk-nag を含む）
+        run: npm test
+      - name: synth（開発と本番の設定）
+        run: |
+          npx cdk synth -q
+          npx cdk synth -q -c env=prod
+
+  integ:
+    name: Emulator で統合テスト
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: task-api/package-lock.json
+      - name: Emulator を起動する
+        run: scripts/ci-start-emulator.sh
+      - name: 統合テスト
+        working-directory: task-api
+        env:
+          # CI の Emulator に入れる例の URL（本物の秘密は GitHub の Secrets に置く）
+          NOTIFICATION_WEBHOOK_URL: https://hooks.example.com/services/T0001/B0001/ci-webhook-token
+        run: |
+          source ../scripts/emulator-env.sh
+          npm ci
+          npx cdk bootstrap aws://000000000000/us-east-1
+          scripts/put-settings.sh dev
+          npm run test:integ
+      - name: Emulator のログ（失敗したときだけ）
+        if: failure()
+        run: docker logs aws-emulator
+
+  diff:
+    name: 本番の設定の cdk diff をプルリクエストに書く
+    if: github.event_name == 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: 変更前（プルリクエストの向き先）を base/ に取り出す
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: task-api/package-lock.json
+      - name: 変更後と変更前を、本番の設定で synth する
+        run: |
+          (cd task-api && npm ci && npx cdk synth -q -c env=prod)
+          (cd base/task-api && npm ci && npx cdk synth -q -c env=prod)
+      - name: 差分をコメントに書く
+        working-directory: task-api
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/diff-templates.sh ../base/task-api/cdk.out cdk.out > diff.md
+          gh pr comment ${{ github.event.pull_request.number }} \
+            --body-file diff.md --edit-last --create-if-none
+
+  test-py:
+    name: テスト・synth・cdk-nag（Python）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: task-api-py
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: npm install -g aws-cdk@2.1149.0
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: テンプレートのテスト（cdk-nag を含む）
+        run: pytest tests/unit
+      - name: synth（開発と本番の設定）
+        run: |
+          cdk synth -q
+          cdk synth -q -c env=prod

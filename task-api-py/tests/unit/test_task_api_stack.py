@@ -132,3 +132,41 @@ def test_tasks_lambda_log_retention_and_json_format():
         "AWS::Lambda::Function",
         {"LoggingConfig": {"LogFormat": "JSON"}},
     )
+
+
+def test_attachments_bucket_security_lifecycle_and_cors():
+    app = cdk.App()
+    stack = TaskApiStack(app, "TestStack")
+    template = Template.from_stack(stack)
+
+    template.has_resource(
+        "AWS::S3::Bucket",
+        {
+            "DeletionPolicy": "Delete",
+            "Properties": Match.object_like(
+                {
+                    "PublicAccessBlockConfiguration": {
+                        "BlockPublicAcls": True,
+                        "BlockPublicPolicy": True,
+                        "IgnorePublicAcls": True,
+                        "RestrictPublicBuckets": True,
+                    },
+                    "LifecycleConfiguration": {
+                        "Rules": [
+                            Match.object_like(
+                                {"NoncurrentVersionExpiration": {"NoncurrentDays": 30}}
+                            )
+                        ]
+                    },
+                    "CorsConfiguration": {
+                        "CorsRules": [
+                            Match.object_like(
+                                {"AllowedOrigins": ["http://localhost:5173"]}
+                            )
+                        ]
+                    },
+                }
+            ),
+        },
+    )
+    template.resource_count_is("Custom::S3AutoDeleteObjects", 1)

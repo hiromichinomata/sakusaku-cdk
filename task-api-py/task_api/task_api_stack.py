@@ -12,12 +12,30 @@ class TaskApiStack(cdk.Stack):
         super().__init__(scope, construct_id, **kwargs)
 
         # タスクの添付ファイルを置くバケット
-        s3.Bucket(
+        attachments = s3.Bucket(
             self,
             "Attachments",
             versioned=True,
             enforce_ssl=True,
             encryption=s3.BucketEncryption.S3_MANAGED,
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            removal_policy=cdk.RemovalPolicy.DESTROY,
+            auto_delete_objects=True,
+            cors=[
+                s3.CorsRule(
+                    allowed_origins=["http://localhost:5173"],
+                    allowed_methods=[s3.HttpMethods.GET, s3.HttpMethods.PUT],
+                    allowed_headers=["*"],
+                    max_age=3000,
+                )
+            ],
+            lifecycle_rules=[
+                s3.LifecycleRule(
+                    id="expire-old-versions",
+                    noncurrent_version_expiration=cdk.Duration.days(30),
+                    abort_incomplete_multipart_upload_after=cdk.Duration.days(7),
+                )
+            ],
         )
 
         # GET /health の Lambda 関数
@@ -63,6 +81,25 @@ class TaskApiStack(cdk.Stack):
             logging_format=lambda_.LoggingFormat.JSON,
         )
         table.grant_read_write_data(tasks_function)
+
+        # 添付ファイルの署名付き URL を返す Lambda 関数
+        attachments_function = lambda_.Function(
+            self,
+            "AttachmentsFunction",
+            runtime=lambda_.Runtime.PYTHON_3_13,
+            handler="attachments.handler",
+            code=lambda_.Code.from_asset("lambda"),
+            memory_size=256,
+            timeout=cdk.Duration.seconds(10),
+            environment={
+                "BUCKET_NAME": attachments.bucket_name,
+                "TABLE_NAME": table.table_name,
+            },
+            logging_format=lambda_.LoggingFormat.JSON,
+        )
+        attachments.grant_put(attachments_function)
+        attachments.grant_read(attachments_function)
+        table.grant_read_data(attachments_function)
 
         # REST API
         api = apigateway.RestApi(
@@ -143,9 +180,15 @@ class TaskApiStack(cdk.Stack):
         )
         task.add_method("DELETE", tasks_integration)
 
+        attachments_integration = apigateway.LambdaIntegration(attachments_function)
+        attachment = task.add_resource("attachments")
+        attachment.add_method("POST", attachments_integration)
+        attachment.add_method("GET", attachments_integration)
+
         cdk.CfnOutput(self, "ApiId", value=api.rest_api_id)
         cdk.CfnOutput(self, "ApiUrl", value=api.url)
         cdk.CfnOutput(self, "TableName", value=table.table_name)
+        cdk.CfnOutput(self, "BucketName", value=attachments.bucket_name)
         cdk.CfnOutput(
             self, "TasksLogGroupName", value=tasks_log_group.log_group_name
         )

@@ -104,3 +104,28 @@ test('タスクの Lambda のログは30日で消え、JSON で出る', () => {
     LoggingConfig: { LogFormat: 'JSON' },
   });
 });
+
+test('添付のバケットはスタックと一緒に消え、公開されず、古い版を30日で消す', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResource('AWS::S3::Bucket', {
+    DeletionPolicy: 'Delete',
+    Properties: Match.objectLike({
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true,
+      },
+      LifecycleConfiguration: {
+        Rules: [Match.objectLike({ NoncurrentVersionExpiration: { NoncurrentDays: 30 } })],
+      },
+      CorsConfiguration: {
+        CorsRules: [Match.objectLike({ AllowedOrigins: ['http://localhost:5173'] })],
+      },
+    }),
+  });
+  template.resourceCountIs('Custom::S3AutoDeleteObjects', 1);
+});

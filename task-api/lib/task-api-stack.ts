@@ -12,10 +12,28 @@ export class TaskApiStack extends cdk.Stack {
     super(scope, id, props);
 
     // タスクの添付ファイルを置くバケット
-    new s3.Bucket(this, 'Attachments', {
+    const attachments = new s3.Bucket(this, 'Attachments', {
       versioned: true,
       enforceSSL: true,
       encryption: s3.BucketEncryption.S3_MANAGED,
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+      cors: [
+        {
+          allowedOrigins: ['http://localhost:5173'],
+          allowedMethods: [s3.HttpMethods.GET, s3.HttpMethods.PUT],
+          allowedHeaders: ['*'],
+          maxAge: 3000,
+        },
+      ],
+      lifecycleRules: [
+        {
+          id: 'expire-old-versions',
+          noncurrentVersionExpiration: cdk.Duration.days(30),
+          abortIncompleteMultipartUploadAfter: cdk.Duration.days(7),
+        },
+      ],
     });
 
     // GET /health の Lambda 関数
@@ -51,6 +69,33 @@ export class TaskApiStack extends cdk.Stack {
       loggingFormat: lambda.LoggingFormat.JSON,
     });
     table.grantReadWriteData(tasksFunction);
+
+    // Emulator（アカウント 000000000000）に deploy するときだけ使う設定
+    const onEmulator = this.account === '000000000000';
+
+    // 添付ファイルの署名付き URL を返す Lambda 関数
+    const attachmentsFunction = new nodejs.NodejsFunction(this, 'AttachmentsFunction', {
+      entry: 'lambda/attachments.ts',
+      runtime: lambda.Runtime.NODEJS_26_X,
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(10),
+      environment: {
+        BUCKET_NAME: attachments.bucketName,
+        TABLE_NAME: table.tableName,
+        ...(onEmulator && {
+          S3_PUBLIC_ENDPOINT: 'https://127.0.0.1:9297',
+          AWS_LAMBDA_NODEJS_NO_GLOBAL_AWSLAMBDA: 'true',
+        }),
+      },
+      loggingFormat: lambda.LoggingFormat.JSON,
+      // S3 の SDK（署名付き URL の部品を含む）はバンドルに入れる
+      bundling: {
+        externalModules: ['@aws-sdk/client-dynamodb', '@aws-sdk/lib-dynamodb'],
+      },
+    });
+    attachments.grantPut(attachmentsFunction);
+    attachments.grantRead(attachmentsFunction);
+    table.grantReadData(attachmentsFunction);
 
     // REST API
     const api = new apigateway.RestApi(this, 'TaskApi', {
@@ -110,9 +155,15 @@ export class TaskApiStack extends cdk.Stack {
     });
     task.addMethod('DELETE', tasksIntegration);
 
+    const attachmentsIntegration = new apigateway.LambdaIntegration(attachmentsFunction);
+    const attachment = task.addResource('attachments');
+    attachment.addMethod('POST', attachmentsIntegration);
+    attachment.addMethod('GET', attachmentsIntegration);
+
     new cdk.CfnOutput(this, 'ApiId', { value: api.restApiId });
     new cdk.CfnOutput(this, 'ApiUrl', { value: api.url });
     new cdk.CfnOutput(this, 'TableName', { value: table.tableName });
+    new cdk.CfnOutput(this, 'BucketName', { value: attachments.bucketName });
     new cdk.CfnOutput(this, 'TasksLogGroupName', { value: tasksLogGroup.logGroupName });
   }
 }

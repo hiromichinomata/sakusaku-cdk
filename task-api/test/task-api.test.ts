@@ -174,3 +174,27 @@ test('完了したタスクのイベントだけが SNS のトピックへ送ら
   });
   template.resourceCountIs('AWS::SNS::Subscription', 1);
 });
+
+test('期限切れのタスクを、毎日0時（日本時間）に Step Functions で処理する', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResourceProperties('AWS::DynamoDB::Table', {
+    TimeToLiveSpecification: { AttributeName: 'expiresAt', Enabled: true },
+    GlobalSecondaryIndexes: [
+      Match.objectLike({
+        IndexName: 'byStatusDue',
+        KeySchema: [
+          { AttributeName: 'status', KeyType: 'HASH' },
+          { AttributeName: 'dueDate', KeyType: 'RANGE' },
+        ],
+      }),
+    ],
+  });
+  template.resourceCountIs('AWS::StepFunctions::StateMachine', 1);
+  template.hasResourceProperties('AWS::Scheduler::Schedule', {
+    ScheduleExpression: 'cron(0 0 * * ? *)',
+    ScheduleExpressionTimezone: 'Asia/Tokyo',
+  });
+});

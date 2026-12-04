@@ -11,6 +11,10 @@ import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
+import * as sfn from 'aws-cdk-lib/aws-stepfunctions';
+import * as sfnTasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
+import * as scheduler from 'aws-cdk-lib/aws-scheduler';
+import * as schedulerTargets from 'aws-cdk-lib/aws-scheduler-targets';
 import { Construct } from 'constructs';
 
 export class TaskApiStack extends cdk.Stack {
@@ -55,6 +59,14 @@ export class TaskApiStack extends cdk.Stack {
       partitionKey: { name: 'id', type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
       stream: dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
+      timeToLiveAttribute: 'expiresAt',
+    });
+    // 状態と期限で探すためのインデックス（dueDate のないタスクは入らない）
+    table.addGlobalSecondaryIndex({
+      indexName: 'byStatusDue',
+      partitionKey: { name: 'status', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'dueDate', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.KEYS_ONLY,
     });
 
     // 通知のキューと、処理できなかったメッセージを置くデッドレターキュー
@@ -197,6 +209,71 @@ export class TaskApiStack extends cdk.Stack {
       targets: [new targets.SnsTopic(taskCompletedTopic, { message: events.RuleTargetInput.fromEventPath('$.detail') })],
     });
 
+    // 期限切れのタスクを探す Lambda 関数
+    const findOverdueFunction = new nodejs.NodejsFunction(this, 'FindOverdueFunction', {
+      entry: 'lambda/find-overdue.ts',
+      runtime: lambda.Runtime.NODEJS_26_X,
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(30),
+      environment: {
+        TABLE_NAME: table.tableName,
+        INDEX_NAME: 'byStatusDue',
+      },
+      loggingFormat: lambda.LoggingFormat.JSON,
+    });
+    table.grantReadData(findOverdueFunction);
+
+    // 期限切れの処理の手順：探す → 1件ずつ expired にする
+    const findOverdue = sfnTasks.LambdaInvoke.jsonata(this, 'FindOverdueTasks', {
+      lambdaFunction: findOverdueFunction,
+      outputs: '{% $states.result.Payload %}',
+    });
+    const markExpired = sfnTasks.DynamoUpdateItem.jsonata(this, 'MarkExpired', {
+      table,
+      key: { id: sfnTasks.DynamoAttributeValue.fromString('{% $states.input.id %}') },
+      updateExpression: 'SET #status = :expired, expiredAt = :now, expiresAt = :ttl',
+      // 探した後で状態が変わっていたら、書き換えない
+      conditionExpression: '#status = :was',
+      expressionAttributeNames: { '#status': 'status' },
+      expressionAttributeValues: {
+        ':expired': sfnTasks.DynamoAttributeValue.fromString('expired'),
+        ':was': sfnTasks.DynamoAttributeValue.fromString('{% $states.input.status %}'),
+        ':now': sfnTasks.DynamoAttributeValue.fromString('{% $states.context.State.EnteredTime %}'),
+        // 30日後に TTL で消す（UNIX 時間の秒）
+        ':ttl': sfnTasks.DynamoAttributeValue.numberFromString(
+          '{% $string($floor($toMillis($states.context.State.EnteredTime) / 1000) + 2592000) %}',
+        ),
+      },
+      outputs: { id: '{% $states.input.id %}', result: 'expired' },
+    });
+    // 探した後で状態が変わっていた（条件に合わなかった）ら、飛ばしたことにする
+    markExpired.addCatch(sfn.Pass.jsonata(this, 'AlreadyChanged'), {
+      errors: ['DynamoDB.ConditionalCheckFailedException'],
+      outputs: { id: '{% $states.input.id %}', result: 'skipped' },
+    });
+    const expireEach = sfn.Map.jsonata(this, 'ExpireEach', {
+      items: sfn.ProvideItems.jsonata('{% $states.input.tasks %}'),
+      maxConcurrency: 5,
+    });
+    expireEach.itemProcessor(markExpired);
+
+    const expireStateMachine = new sfn.StateMachine(this, 'ExpireTasksStateMachine', {
+      queryLanguage: sfn.QueryLanguage.JSONATA,
+      definitionBody: sfn.DefinitionBody.fromChainable(findOverdue.next(expireEach)),
+      timeout: cdk.Duration.minutes(5),
+    });
+
+    // 毎日 0 時（日本時間）に、期限切れの処理を始める
+    new scheduler.Schedule(this, 'ExpireTasksSchedule', {
+      schedule: scheduler.ScheduleExpression.cron({
+        minute: '0',
+        hour: '0',
+        timeZone: cdk.TimeZone.ASIA_TOKYO,
+      }),
+      target: new schedulerTargets.StepFunctionsStartExecution(expireStateMachine, {}),
+      description: '期限切れのタスクを expired にする',
+    });
+
     // REST API
     const api = new apigateway.RestApi(this, 'TaskApi', {
       restApiName: 'task-api',
@@ -214,6 +291,7 @@ export class TaskApiStack extends cdk.Stack {
         required: ['title'],
         properties: {
           title: { type: apigateway.JsonSchemaType.STRING, minLength: 1, maxLength: 100 },
+          dueDate: { type: apigateway.JsonSchemaType.STRING, pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
         },
       },
     });
@@ -269,6 +347,7 @@ export class TaskApiStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'TaskEventsLogName', { value: taskEventsLog.logGroupName });
     new cdk.CfnOutput(this, 'CompletedTasksQueueUrl', { value: completedTasksQueue.queueUrl });
     new cdk.CfnOutput(this, 'TaskCompletedTopicArn', { value: taskCompletedTopic.topicArn });
+    new cdk.CfnOutput(this, 'ExpireStateMachineArn', { value: expireStateMachine.stateMachineArn });
     new cdk.CfnOutput(this, 'TasksLogGroupName', { value: tasksLogGroup.logGroupName });
   }
 }

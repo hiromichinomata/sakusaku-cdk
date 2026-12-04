@@ -9,7 +9,11 @@ from aws_cdk import aws_lambda_event_sources as lambda_event_sources
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sns_subscriptions as subscriptions
+from aws_cdk import aws_scheduler as scheduler
+from aws_cdk import aws_scheduler_targets as scheduler_targets
 from aws_cdk import aws_sqs as sqs
+from aws_cdk import aws_stepfunctions as sfn
+from aws_cdk import aws_stepfunctions_tasks as sfn_tasks
 from constructs import Construct
 
 
@@ -64,6 +68,17 @@ class TaskApiStack(cdk.Stack):
             ),
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
             stream=dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
+            time_to_live_attribute="expiresAt",
+        )
+        table.add_global_secondary_index(
+            index_name="byStatusDue",
+            partition_key=dynamodb.Attribute(
+                name="status", type=dynamodb.AttributeType.STRING
+            ),
+            sort_key=dynamodb.Attribute(
+                name="dueDate", type=dynamodb.AttributeType.STRING
+            ),
+            projection_type=dynamodb.ProjectionType.KEYS_ONLY,
         )
 
         # 通知のキューと、処理できなかったメッセージを置くデッドレターキュー
@@ -233,6 +248,92 @@ class TaskApiStack(cdk.Stack):
             ],
         )
 
+        # 期限切れのタスクを探す Lambda 関数
+        find_overdue_function = lambda_.Function(
+            self,
+            "FindOverdueFunction",
+            runtime=lambda_.Runtime.PYTHON_3_13,
+            handler="find_overdue.handler",
+            code=lambda_.Code.from_asset("lambda"),
+            memory_size=256,
+            timeout=cdk.Duration.seconds(30),
+            environment={
+                "TABLE_NAME": table.table_name,
+                "INDEX_NAME": "byStatusDue",
+            },
+            logging_format=lambda_.LoggingFormat.JSON,
+        )
+        table.grant_read_data(find_overdue_function)
+
+        # 期限切れの処理の手順：探す → 1件ずつ expired にする
+        find_overdue = sfn_tasks.LambdaInvoke.jsonata(
+            self,
+            "FindOverdueTasks",
+            lambda_function=find_overdue_function,
+            outputs="{% $states.result.Payload %}",
+        )
+        mark_expired = sfn_tasks.DynamoUpdateItem.jsonata(
+            self,
+            "MarkExpired",
+            table=table,
+            key={
+                "id": sfn_tasks.DynamoAttributeValue.from_string(
+                    "{% $states.input.id %}"
+                )
+            },
+            update_expression="SET #status = :expired, expiredAt = :now, expiresAt = :ttl",
+            condition_expression="#status = :was",
+            expression_attribute_names={"#status": "status"},
+            expression_attribute_values={
+                ":expired": sfn_tasks.DynamoAttributeValue.from_string("expired"),
+                ":was": sfn_tasks.DynamoAttributeValue.from_string(
+                    "{% $states.input.status %}"
+                ),
+                ":now": sfn_tasks.DynamoAttributeValue.from_string(
+                    "{% $states.context.State.EnteredTime %}"
+                ),
+                ":ttl": sfn_tasks.DynamoAttributeValue.number_from_string(
+                    "{% $string($floor($toMillis($states.context.State.EnteredTime) / 1000) + 2592000) %}"
+                ),
+            },
+            outputs={"id": "{% $states.input.id %}", "result": "expired"},
+        )
+        mark_expired.add_catch(
+            sfn.Pass.jsonata(self, "AlreadyChanged"),
+            errors=["DynamoDB.ConditionalCheckFailedException"],
+            outputs={"id": "{% $states.input.id %}", "result": "skipped"},
+        )
+        expire_each = sfn.Map.jsonata(
+            self,
+            "ExpireEach",
+            items=sfn.ProvideItems.jsonata("{% $states.input.tasks %}"),
+            max_concurrency=5,
+        )
+        expire_each.item_processor(mark_expired)
+
+        expire_state_machine = sfn.StateMachine(
+            self,
+            "ExpireTasksStateMachine",
+            query_language=sfn.QueryLanguage.JSONATA,
+            definition_body=sfn.DefinitionBody.from_chainable(
+                find_overdue.next(expire_each)
+            ),
+            timeout=cdk.Duration.minutes(5),
+        )
+
+        # 毎日 0 時（日本時間）に、期限切れの処理を始める
+        scheduler.Schedule(
+            self,
+            "ExpireTasksSchedule",
+            schedule=scheduler.ScheduleExpression.cron(
+                minute="0",
+                hour="0",
+                time_zone=cdk.TimeZone.ASIA_TOKYO,
+            ),
+            target=scheduler_targets.StepFunctionsStartExecution(expire_state_machine),
+            description="期限切れのタスクを expired にする",
+        )
+
         # REST API
         api = apigateway.RestApi(
             self,
@@ -256,7 +357,11 @@ class TaskApiStack(cdk.Stack):
                         type=apigateway.JsonSchemaType.STRING,
                         min_length=1,
                         max_length=100,
-                    )
+                    ),
+                    "dueDate": apigateway.JsonSchema(
+                        type=apigateway.JsonSchemaType.STRING,
+                        pattern=r"^\d{4}-\d{2}-\d{2}$",
+                    ),
                 },
             ),
         )
@@ -329,6 +434,9 @@ class TaskApiStack(cdk.Stack):
         )
         cdk.CfnOutput(
             self, "TaskCompletedTopicArn", value=task_completed_topic.topic_arn
+        )
+        cdk.CfnOutput(
+            self, "ExpireStateMachineArn", value=expire_state_machine.state_machine_arn
         )
         cdk.CfnOutput(
             self, "TasksLogGroupName", value=tasks_log_group.log_group_name

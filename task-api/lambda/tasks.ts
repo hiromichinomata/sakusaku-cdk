@@ -19,7 +19,8 @@ const sqs = new SQSClient({});
 type Task = {
   id: string;
   title: string;
-  status: 'todo' | 'doing' | 'done';
+  status: 'todo' | 'doing' | 'done' | 'expired';
+  dueDate?: string; // 期限（YYYY-MM-DD）。なくてもよい
   createdAt: string;
   updatedAt: string;
 };
@@ -60,6 +61,14 @@ function readTitle(input: Record<string, unknown>): string {
   return input.title;
 }
 
+function readDueDate(input: Record<string, unknown>): string | undefined {
+  if (input.dueDate === undefined) return undefined;
+  if (typeof input.dueDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.dueDate)) {
+    throw new HttpError(400, 'dueDate must be YYYY-MM-DD');
+  }
+  return input.dueDate;
+}
+
 function readStatus(input: Record<string, unknown>): Task['status'] {
   const status = STATUSES.find((s) => s === input.status);
   if (!status) throw new HttpError(400, 'status must be todo, doing or done');
@@ -72,9 +81,11 @@ async function route(event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult
 
   switch (route) {
     case 'POST /tasks': {
-      const title = readTitle(parseBody(event));
+      const input = parseBody(event);
+      const title = readTitle(input);
+      const dueDate = readDueDate(input);
       const now = new Date().toISOString();
-      const task: Task = { id: randomUUID(), title, status: 'todo', createdAt: now, updatedAt: now };
+      const task: Task = { id: randomUUID(), title, status: 'todo', ...(dueDate && { dueDate }), createdAt: now, updatedAt: now };
       await db.send(new PutCommand({ TableName: TABLE_NAME, Item: task }));
       // 通知は後回しにする（キューに入れるだけで、すぐに返事をする）
       await sqs.send(

@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 
@@ -11,6 +12,7 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 STATUSES = ("todo", "doing", "done")
+DUE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _table():
@@ -59,6 +61,15 @@ def _read_title(data: dict) -> str:
     return title
 
 
+def _read_due_date(data: dict) -> str | None:
+    due = data.get("dueDate")
+    if due is None:
+        return None
+    if not isinstance(due, str) or not DUE_DATE_RE.match(due):
+        raise HttpError(400, "dueDate must be YYYY-MM-DD")
+    return due
+
+
 def _read_status(data: dict) -> str:
     status = data.get("status")
     if status not in STATUSES:
@@ -72,7 +83,9 @@ def _route(event: dict) -> dict:
     route = f"{event.get('httpMethod')} {event.get('resource')}"
 
     if route == "POST /tasks":
-        title = _read_title(_parse_body(event))
+        data = _parse_body(event)
+        title = _read_title(data)
+        due_date = _read_due_date(data)
         now = _now_iso()
         task = {
             "id": str(uuid.uuid4()),
@@ -81,6 +94,8 @@ def _route(event: dict) -> dict:
             "createdAt": now,
             "updatedAt": now,
         }
+        if due_date is not None:
+            task["dueDate"] = due_date
         _table().put_item(Item=task)
         # 通知は後回しにする（キューに入れるだけで、すぐに返事をする）
         _sqs().send_message(

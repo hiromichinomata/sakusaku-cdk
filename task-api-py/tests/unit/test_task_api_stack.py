@@ -243,3 +243,35 @@ def test_completed_task_events_route_to_sns():
         },
     )
     template.resource_count_is("AWS::SNS::Subscription", 1)
+
+
+def test_overdue_tasks_schedule_gsi_ttl_and_state_machine():
+    app = cdk.App()
+    stack = TaskApiStack(app, "TestStack")
+    template = Template.from_stack(stack)
+
+    template.has_resource_properties(
+        "AWS::DynamoDB::Table",
+        {
+            "TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": True},
+            "GlobalSecondaryIndexes": [
+                Match.object_like(
+                    {
+                        "IndexName": "byStatusDue",
+                        "KeySchema": [
+                            {"AttributeName": "status", "KeyType": "HASH"},
+                            {"AttributeName": "dueDate", "KeyType": "RANGE"},
+                        ],
+                    }
+                )
+            ],
+        },
+    )
+    template.resource_count_is("AWS::StepFunctions::StateMachine", 1)
+    template.has_resource_properties(
+        "AWS::Scheduler::Schedule",
+        {
+            "ScheduleExpression": "cron(0 0 * * ? *)",
+            "ScheduleExpressionTimezone": "Asia/Tokyo",
+        },
+    )

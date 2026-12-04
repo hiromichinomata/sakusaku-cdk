@@ -1,0 +1,49 @@
+# 以前から手で deploy していた CloudFormation テンプレート（第22章で CDK に取り込む）
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Monthly report queue (managed by hand)
+
+Parameters:
+  RetentionSeconds:
+    Type: Number
+    Default: 345600
+    Description: How long the queue keeps report requests (seconds)
+
+Resources:
+  ReportTopic:
+    Type: AWS::SNS::Topic
+
+  ReportQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: !Ref RetentionSeconds
+      VisibilityTimeout: 60
+
+  ReportSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref ReportTopic
+      Protocol: sqs
+      Endpoint: !GetAtt ReportQueue.Arn
+      RawMessageDelivery: true
+
+  ReportQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref ReportQueue
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt ReportQueue.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref ReportTopic
+
+Outputs:
+  ReportTopicArn:
+    Value: !Ref ReportTopic
+  ReportQueueUrl:
+    Value: !Ref ReportQueue

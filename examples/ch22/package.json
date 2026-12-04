@@ -1,0 +1,19 @@
+{
+  "name": "ch22",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "aws-cdk": "2.1149.0",
+    "tsx": "^4.23.0",
+    "typescript": "~7.0.2"
+  },
+  "dependencies": {
+    "@aws-solutions-constructs/aws-cloudfront-s3": "^2.107.0",
+    "aws-cdk-lib": "^2.277.0",
+    "constructs": "^10.5.0"
+  }
+}

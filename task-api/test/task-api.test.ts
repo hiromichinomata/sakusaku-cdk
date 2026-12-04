@@ -1,21 +1,32 @@
 import { readFileSync } from 'node:fs';
 import * as cdk from 'aws-cdk-lib/core';
 import { Capture, Match, Template } from 'aws-cdk-lib/assertions';
+import { loadConfig } from '../lib/config';
 import { TaskApiStack } from '../lib/task-api-stack';
+import { TaskDataStack } from '../lib/task-data-stack';
 
 // スタックの合成（Lambda のバンドルを含む）は重いので、1回だけ作って使い回す
-let template: Template;
+let template: Template; // TaskApiStack
+let dataTemplate: Template; // TaskDataStack
 beforeAll(() => {
   // cdk.json の context（機能フラグ）を読み込んで、cdk synth と同じテンプレートにする
   const { context } = JSON.parse(readFileSync('cdk.json', 'utf8'));
   const app = new cdk.App({ context });
-  const stack = new TaskApiStack(app, 'TestStack');
+  const config = loadConfig('dev');
+  const data = new TaskDataStack(app, 'TestData', { env: config.env, config });
+  const stack = new TaskApiStack(app, 'TestStack', {
+    env: config.env,
+    config,
+    table: data.table,
+    attachments: data.attachments,
+  });
+  dataTemplate = Template.fromStack(data);
   template = Template.fromStack(stack);
 });
 
 describe('添付ファイルのバケット', () => {
   test('バージョニングが有効で、S3 管理のキーで暗号化する', () => {
-    template.hasResourceProperties('AWS::S3::Bucket', {
+    dataTemplate.hasResourceProperties('AWS::S3::Bucket', {
       VersioningConfiguration: { Status: 'Enabled' },
       BucketEncryption: {
         ServerSideEncryptionConfiguration: [
@@ -26,12 +37,12 @@ describe('添付ファイルのバケット', () => {
   });
 
   test('論理 ID が変わっていない', () => {
-    const buckets = template.findResources('AWS::S3::Bucket');
+    const buckets = dataTemplate.findResources('AWS::S3::Bucket');
     expect(Object.keys(buckets)).toEqual(['Attachments87B238D3']);
   });
 
   test('スタックと一緒に消え、公開されず、古い版を30日で消す', () => {
-    template.hasResource('AWS::S3::Bucket', {
+    dataTemplate.hasResource('AWS::S3::Bucket', {
       DeletionPolicy: 'Delete',
       Properties: Match.objectLike({
         PublicAccessBlockConfiguration: {
@@ -48,7 +59,7 @@ describe('添付ファイルのバケット', () => {
         },
       }),
     });
-    template.resourceCountIs('Custom::S3AutoDeleteObjects', 1);
+    dataTemplate.resourceCountIs('Custom::S3AutoDeleteObjects', 1);
   });
 });
 
@@ -74,7 +85,7 @@ describe('API', () => {
 
 describe('タスクのテーブル', () => {
   test('id をパーティションキーにしたオンデマンド', () => {
-    template.hasResourceProperties('AWS::DynamoDB::Table', {
+    dataTemplate.hasResourceProperties('AWS::DynamoDB::Table', {
       KeySchema: [{ AttributeName: 'id', KeyType: 'HASH' }],
       BillingMode: 'PAY_PER_REQUEST',
     });
@@ -115,7 +126,7 @@ describe('非同期の処理', () => {
   });
 
   test('テーブルの変更は、更新だけが状態変化のイベントの Lambda に届く', () => {
-    template.hasResourceProperties('AWS::DynamoDB::Table', {
+    dataTemplate.hasResourceProperties('AWS::DynamoDB::Table', {
       StreamSpecification: { StreamViewType: 'NEW_AND_OLD_IMAGES' },
     });
     // フィルターは JSON の文字列なので、取り出して読んでから比べる
@@ -142,7 +153,7 @@ describe('非同期の処理', () => {
 
 describe('定期実行', () => {
   test('期限切れのタスクを、毎日0時（日本時間）に Step Functions で処理する', () => {
-    template.hasResourceProperties('AWS::DynamoDB::Table', {
+    dataTemplate.hasResourceProperties('AWS::DynamoDB::Table', {
       TimeToLiveSpecification: { AttributeName: 'expiresAt', Enabled: true },
       GlobalSecondaryIndexes: [
         Match.objectLike({

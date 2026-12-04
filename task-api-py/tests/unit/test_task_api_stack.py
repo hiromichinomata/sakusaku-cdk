@@ -5,20 +5,40 @@ import aws_cdk as cdk
 import pytest
 from aws_cdk.assertions import Capture, Match, Template
 
+from task_api.config import load_config
 from task_api.task_api_stack import TaskApiStack
+from task_api.task_data_stack import TaskDataStack
 
 
 @pytest.fixture(scope="module")
-def template() -> Template:
-    # cdk.json の context（機能フラグ）を読み込んで、cdk synth と同じテンプレートにする
+def templates() -> tuple[Template, Template]:
     context = json.loads(Path("cdk.json").read_text(encoding="utf-8")).get("context", {})
     app = cdk.App(context=context)
-    stack = TaskApiStack(app, "TestStack")
-    return Template.from_stack(stack)
+    config = load_config("dev")
+    data = TaskDataStack(app, "TestData", env=config.env, config=config)
+    stack = TaskApiStack(
+        app,
+        "TestStack",
+        env=config.env,
+        config=config,
+        table=data.table,
+        attachments=data.attachments,
+    )
+    return Template.from_stack(data), Template.from_stack(stack)
 
 
-def test_attachments_bucket_versioned_and_encrypted(template: Template):
-    template.has_resource_properties(
+@pytest.fixture(scope="module")
+def data_template(templates: tuple[Template, Template]) -> Template:
+    return templates[0]
+
+
+@pytest.fixture(scope="module")
+def template(templates: tuple[Template, Template]) -> Template:
+    return templates[1]
+
+
+def test_attachments_bucket_versioned_and_encrypted(data_template: Template):
+    data_template.has_resource_properties(
         "AWS::S3::Bucket",
         {
             "VersioningConfiguration": {"Status": "Enabled"},
@@ -31,13 +51,13 @@ def test_attachments_bucket_versioned_and_encrypted(template: Template):
     )
 
 
-def test_attachments_bucket_logical_id_unchanged(template: Template):
-    buckets = template.find_resources("AWS::S3::Bucket")
+def test_attachments_bucket_logical_id_unchanged(data_template: Template):
+    buckets = data_template.find_resources("AWS::S3::Bucket")
     assert list(buckets.keys()) == ["Attachments87B238D3"]
 
 
-def test_attachments_bucket_security_lifecycle_and_cors(template: Template):
-    template.has_resource(
+def test_attachments_bucket_security_lifecycle_and_cors(data_template: Template):
+    data_template.has_resource(
         "AWS::S3::Bucket",
         {
             "DeletionPolicy": "Delete",
@@ -67,7 +87,7 @@ def test_attachments_bucket_security_lifecycle_and_cors(template: Template):
             ),
         },
     )
-    template.resource_count_is("Custom::S3AutoDeleteObjects", 1)
+    data_template.resource_count_is("Custom::S3AutoDeleteObjects", 1)
 
 
 def test_health_endpoint_proxy_integration(template: Template):
@@ -90,8 +110,8 @@ def test_task_create_and_update_validate_request_body(template: Template):
         )
 
 
-def test_tasks_table_key_and_billing(template: Template):
-    template.has_resource_properties(
+def test_tasks_table_key_and_billing(data_template: Template):
+    data_template.has_resource_properties(
         "AWS::DynamoDB::Table",
         {
             "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}],
@@ -151,8 +171,10 @@ def test_notifications_queue_has_dlq_and_partial_batch_failures(template: Templa
     )
 
 
-def test_table_stream_filters_only_modify_events(template: Template):
-    template.has_resource_properties(
+def test_table_stream_filters_only_modify_events(
+    data_template: Template, template: Template
+):
+    data_template.has_resource_properties(
         "AWS::DynamoDB::Table",
         {"StreamSpecification": {"StreamViewType": "NEW_AND_OLD_IMAGES"}},
     )
@@ -186,8 +208,10 @@ def test_completed_task_events_route_to_sns(template: Template):
     template.resource_count_is("AWS::SNS::Subscription", 1)
 
 
-def test_overdue_tasks_schedule_gsi_ttl_and_state_machine(template: Template):
-    template.has_resource_properties(
+def test_overdue_tasks_schedule_gsi_ttl_and_state_machine(
+    data_template: Template, template: Template
+):
+    data_template.has_resource_properties(
         "AWS::DynamoDB::Table",
         {
             "TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": True},

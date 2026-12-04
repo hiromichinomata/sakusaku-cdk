@@ -15,7 +15,7 @@ export default async function globalSetup(): Promise<void> {
 
   // deploy して、出力を cdk-outputs.json に書く（SKIP_DEPLOY=1 なら飛ばす）
   if (process.env.SKIP_DEPLOY !== '1') {
-    execSync('npx cdk deploy --require-approval never --outputs-file cdk-outputs.json', {
+    execSync('npx cdk deploy --all --require-approval never --outputs-file cdk-outputs.json', {
       stdio: 'inherit',
     });
   }

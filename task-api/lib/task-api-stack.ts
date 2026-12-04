@@ -14,52 +14,24 @@ import * as sfnTasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
 import * as schedulerTargets from 'aws-cdk-lib/aws-scheduler-targets';
 import { Construct } from 'constructs';
+import { TaskApiConfig } from './config';
 import { TaskApi } from './task-api';
 import { TaskFunction } from './task-function';
 
+export interface TaskApiStackProps extends cdk.StackProps {
+  readonly config: TaskApiConfig;
+  /** タスクのテーブル（TaskDataStack） */
+  readonly table: dynamodb.ITable;
+  /** 添付ファイルのバケット（TaskDataStack） */
+  readonly attachments: s3.IBucket;
+}
+
+// API と、非同期・定期実行の処理を置くスタック
 export class TaskApiStack extends cdk.Stack {
-  constructor(scope: Construct, id: string, props?: cdk.StackProps) {
+  constructor(scope: Construct, id: string, props: TaskApiStackProps) {
     super(scope, id, props);
 
-    // タスクの添付ファイルを置くバケット
-    const attachments = new s3.Bucket(this, 'Attachments', {
-      versioned: true,
-      enforceSSL: true,
-      encryption: s3.BucketEncryption.S3_MANAGED,
-      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-      removalPolicy: cdk.RemovalPolicy.DESTROY,
-      autoDeleteObjects: true,
-      cors: [
-        {
-          allowedOrigins: ['http://localhost:5173'],
-          allowedMethods: [s3.HttpMethods.GET, s3.HttpMethods.PUT],
-          allowedHeaders: ['*'],
-          maxAge: 3000,
-        },
-      ],
-      lifecycleRules: [
-        {
-          id: 'expire-old-versions',
-          noncurrentVersionExpiration: cdk.Duration.days(30),
-          abortIncompleteMultipartUploadAfter: cdk.Duration.days(7),
-        },
-      ],
-    });
-
-    // タスクを保存するテーブル
-    const table = new dynamodb.Table(this, 'Tasks', {
-      partitionKey: { name: 'id', type: dynamodb.AttributeType.STRING },
-      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
-      stream: dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
-      timeToLiveAttribute: 'expiresAt',
-    });
-    // 状態と期限で探すためのインデックス（dueDate のないタスクは入らない）
-    table.addGlobalSecondaryIndex({
-      indexName: 'byStatusDue',
-      partitionKey: { name: 'status', type: dynamodb.AttributeType.STRING },
-      sortKey: { name: 'dueDate', type: dynamodb.AttributeType.STRING },
-      projectionType: dynamodb.ProjectionType.KEYS_ONLY,
-    });
+    const { config, table, attachments } = props;
 
     // 通知のキューと、処理できなかったメッセージを置くデッドレターキュー
     const notificationsDlq = new sqs.Queue(this, 'NotificationsDlq', {
@@ -204,7 +176,7 @@ export class TaskApiStack extends cdk.Stack {
         timeZone: cdk.TimeZone.ASIA_TOKYO,
       }),
       target: new schedulerTargets.StepFunctionsStartExecution(expireStateMachine, {}),
-      description: '期限切れのタスクを expired にする',
+      description: 'Mark overdue tasks as expired',
     });
 
     // REST API と、その裏の Lambda 関数
@@ -212,8 +184,7 @@ export class TaskApiStack extends cdk.Stack {
       table,
       attachmentsBucket: attachments,
       notificationsQueue,
-      // Emulator のときだけ、署名付き URL の接続先などを渡す
-      emulatorEndpoint: this.account === '000000000000' ? 'https://127.0.0.1:9297' : undefined,
+      emulatorEndpoint: config.emulatorEndpoint,
     });
 
     new cdk.CfnOutput(this, 'ApiId', { value: taskApi.restApiId });

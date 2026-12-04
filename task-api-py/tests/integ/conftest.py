@@ -28,6 +28,7 @@ def stack_outputs() -> dict[str, str]:
             [
                 "cdk",
                 "deploy",
+                "--all",
                 "--require-approval",
                 "never",
                 "--outputs-file",

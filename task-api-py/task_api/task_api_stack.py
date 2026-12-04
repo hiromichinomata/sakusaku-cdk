@@ -15,62 +15,25 @@ from aws_cdk import aws_stepfunctions as sfn
 from aws_cdk import aws_stepfunctions_tasks as sfn_tasks
 from constructs import Construct
 
+from task_api.config import TaskApiConfig
 from task_api.task_api import TaskApi
 from task_api.task_function import TaskFunction
 
 
 class TaskApiStack(cdk.Stack):
-    def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
+    """API と、非同期・定期実行の処理を置くスタック"""
+
+    def __init__(
+        self,
+        scope: Construct,
+        construct_id: str,
+        *,
+        config: TaskApiConfig,
+        table: dynamodb.ITable,
+        attachments: s3.IBucket,
+        **kwargs,
+    ) -> None:
         super().__init__(scope, construct_id, **kwargs)
-
-        # タスクの添付ファイルを置くバケット
-        attachments = s3.Bucket(
-            self,
-            "Attachments",
-            versioned=True,
-            enforce_ssl=True,
-            encryption=s3.BucketEncryption.S3_MANAGED,
-            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
-            removal_policy=cdk.RemovalPolicy.DESTROY,
-            auto_delete_objects=True,
-            cors=[
-                s3.CorsRule(
-                    allowed_origins=["http://localhost:5173"],
-                    allowed_methods=[s3.HttpMethods.GET, s3.HttpMethods.PUT],
-                    allowed_headers=["*"],
-                    max_age=3000,
-                )
-            ],
-            lifecycle_rules=[
-                s3.LifecycleRule(
-                    id="expire-old-versions",
-                    noncurrent_version_expiration=cdk.Duration.days(30),
-                    abort_incomplete_multipart_upload_after=cdk.Duration.days(7),
-                )
-            ],
-        )
-
-        # タスクを保存するテーブル
-        table = dynamodb.Table(
-            self,
-            "Tasks",
-            partition_key=dynamodb.Attribute(
-                name="id", type=dynamodb.AttributeType.STRING
-            ),
-            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
-            stream=dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
-            time_to_live_attribute="expiresAt",
-        )
-        table.add_global_secondary_index(
-            index_name="byStatusDue",
-            partition_key=dynamodb.Attribute(
-                name="status", type=dynamodb.AttributeType.STRING
-            ),
-            sort_key=dynamodb.Attribute(
-                name="dueDate", type=dynamodb.AttributeType.STRING
-            ),
-            projection_type=dynamodb.ProjectionType.KEYS_ONLY,
-        )
 
         # 通知のキューと、処理できなかったメッセージを置くデッドレターキュー
         notifications_dlq = sqs.Queue(
@@ -262,7 +225,7 @@ class TaskApiStack(cdk.Stack):
                 time_zone=cdk.TimeZone.ASIA_TOKYO,
             ),
             target=scheduler_targets.StepFunctionsStartExecution(expire_state_machine),
-            description="期限切れのタスクを expired にする",
+            description="Mark overdue tasks as expired",
         )
 
         # REST API と、その裏の Lambda 関数
@@ -272,9 +235,7 @@ class TaskApiStack(cdk.Stack):
             table=table,
             attachments_bucket=attachments,
             notifications_queue=notifications_queue,
-            emulator_endpoint=(
-                "https://127.0.0.1:9297" if self.account == "000000000000" else None
-            ),
+            emulator_endpoint=config.emulator_endpoint,
         )
 
         cdk.CfnOutput(self, "ApiId", value=task_api.rest_api_id)

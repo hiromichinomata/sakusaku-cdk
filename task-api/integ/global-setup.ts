@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import { GetCallerIdentityCommand, STSClient } from '@aws-sdk/client-sts';
+import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 
 // 統合テストの前に1回だけ動く：Emulator を確かめてから deploy する
 export default async function globalSetup(): Promise<void> {
@@ -11,6 +12,15 @@ export default async function globalSetup(): Promise<void> {
   const identity = await new STSClient({}).send(new GetCallerIdentityCommand({}));
   if (identity.Account !== '000000000000') {
     throw new Error(`Emulator のアカウントではありません: ${identity.Account}`);
+  }
+
+  // 通知の設定が入っているかを確かめる（Emulator を起動し直すと消える）
+  try {
+    await new SSMClient({}).send(
+      new GetParameterCommand({ Name: '/task-api/dev/notification-channel' }),
+    );
+  } catch {
+    throw new Error('通知の設定がありません。scripts/put-settings.sh dev を先に実行してください');
   }
 
   // deploy して、出力を cdk-outputs.json に書く（SKIP_DEPLOY=1 なら飛ばす）

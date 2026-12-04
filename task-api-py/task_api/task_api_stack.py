@@ -7,6 +7,8 @@ from aws_cdk import aws_lambda_event_sources as lambda_event_sources
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_scheduler as scheduler
+from aws_cdk import aws_secretsmanager as secretsmanager
+from aws_cdk import aws_ssm as ssm
 from aws_cdk import aws_scheduler_targets as scheduler_targets
 from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sns_subscriptions as subscriptions
@@ -53,14 +55,32 @@ class TaskApiStack(cdk.Stack):
             ),
         )
 
+        # 通知先の設定（デプロイ前に put-settings.sh で入れておく）
+        channel_param = ssm.StringParameter.from_string_parameter_name(
+            self,
+            "NotificationChannelParam",
+            f"/task-api/{config.env_name}/notification-channel",
+        )
+        webhook_secret = secretsmanager.Secret.from_secret_name_v2(
+            self,
+            "NotificationWebhookSecret",
+            f"task-api/{config.env_name}/notification-webhook",
+        )
+
         # キューから通知を受け取って処理する Lambda 関数
         notifier_function = TaskFunction(
             self,
             "NotifierFunction",
             handler="notifier.handler",
-            environment={"TABLE_NAME": table.table_name},
+            environment={
+                "TABLE_NAME": table.table_name,
+                "CHANNEL_PARAMETER_NAME": channel_param.parameter_name,
+                "WEBHOOK_SECRET_NAME": webhook_secret.secret_name,
+            },
         )
         table.grant_write_data(notifier_function)
+        channel_param.grant_read(notifier_function)
+        webhook_secret.grant_read(notifier_function)
         notifier_function.add_event_source(
             lambda_event_sources.SqsEventSource(
                 notifications_queue,

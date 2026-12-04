@@ -17,6 +17,10 @@ def stack_outputs() -> dict[str, str]:
     account = boto3.client("sts").get_caller_identity()["Account"]
     if account != "000000000000":
         raise RuntimeError(f"Emulator のアカウントではありません: {account}")
+    boto3.client("ssm").get_parameter(Name="/task-api/dev/notification-channel")
+    boto3.client("secretsmanager").get_secret_value(
+        SecretId="task-api/dev/notification-webhook"
+    )
 
     if os.environ.get("SKIP_DEPLOY") != "1":
         env = {

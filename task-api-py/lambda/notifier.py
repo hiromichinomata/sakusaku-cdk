@@ -1,13 +1,19 @@
 import json
 import logging
 import os
+import time
 from datetime import datetime, timezone
+from urllib.parse import urlparse
 
 import boto3
 from botocore.exceptions import ClientError
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+_cache: dict[str, object] | None = None
+_cache_expires_at: float = 0.0
+CACHE_TTL_SECONDS = 60.0
 
 
 def _table():
@@ -18,11 +24,32 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _load_settings() -> dict[str, str]:
+    global _cache, _cache_expires_at
+    now = time.monotonic()
+    if _cache is not None and now < _cache_expires_at:
+        return _cache  # type: ignore[return-value]
+
+    ssm = boto3.client("ssm")
+    secrets = boto3.client("secretsmanager")
+    channel = ssm.get_parameter(Name=os.environ["CHANNEL_PARAMETER_NAME"])["Parameter"][
+        "Value"
+    ]
+    secret_str = secrets.get_secret_value(SecretId=os.environ["WEBHOOK_SECRET_NAME"])[
+        "SecretString"
+    ]
+    webhook_url = json.loads(secret_str)["url"]
+    settings = {"channel": channel, "webhookHost": urlparse(webhook_url).hostname or ""}
+    _cache = settings
+    _cache_expires_at = now + CACHE_TTL_SECONDS
+    return settings
+
+
 def _notify(record: dict) -> None:
     message = json.loads(record["body"])
     task_id = message["taskId"]
+    settings = _load_settings()
     try:
-        # まだ通知していないタスクにだけ、通知した時刻を書く
         _table().update_item(
             Key={"id": task_id},
             UpdateExpression="SET notifiedAt = :now",
@@ -40,12 +67,13 @@ def _notify(record: dict) -> None:
             )
             return
         raise
-    # 本書では、通知の代わりにログを出す（メールやチャットへの送信は第10章の SNS で）
     logger.info(
         {
             "action": "notification.sent",
             "taskId": task_id,
             "title": message.get("title"),
+            "channel": settings["channel"],
+            "webhookHost": settings["webhookHost"],
             "receiveCount": (record.get("attributes") or {}).get(
                 "ApproximateReceiveCount"
             ),
@@ -53,7 +81,6 @@ def _notify(record: dict) -> None:
     )
 
 
-# キューから届いたメッセージをまとめて処理し、失敗したものだけを返す
 def handler(event, context=None):
     batch_item_failures = []
     for record in event.get("Records", []):

@@ -151,6 +151,38 @@ describe('非同期の処理', () => {
   });
 });
 
+describe('通知の設定', () => {
+  test('通知の Lambda には、設定の値ではなく置き場所の名前を渡し、そこだけを読ませる', () => {
+    const role = new Capture();
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: {
+        Variables: Match.objectLike({
+          CHANNEL_PARAMETER_NAME: '/task-api/dev/notification-channel',
+          WEBHOOK_SECRET_NAME: 'task-api/dev/notification-webhook',
+        }),
+      },
+      Role: { 'Fn::GetAtt': [role, 'Arn'] },
+    });
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      Roles: [{ Ref: role.asString() }],
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: Match.arrayWith(['ssm:GetParameter']),
+            Resource:
+              'arn:aws:ssm:us-east-1:000000000000:parameter/task-api/dev/notification-channel',
+          }),
+          Match.objectLike({
+            Action: Match.arrayWith(['secretsmanager:GetSecretValue']),
+            Resource:
+              'arn:aws:secretsmanager:us-east-1:000000000000:secret:task-api/dev/notification-webhook-??????',
+          }),
+        ]),
+      },
+    });
+  });
+});
+
 describe('定期実行', () => {
   test('期限切れのタスクを、毎日0時（日本時間）に Step Functions で処理する', () => {
     dataTemplate.hasResourceProperties('AWS::DynamoDB::Table', {

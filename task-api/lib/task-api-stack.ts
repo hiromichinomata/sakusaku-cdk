@@ -4,6 +4,8 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
+import * as ssm from 'aws-cdk-lib/aws-ssm';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
@@ -44,13 +46,30 @@ export class TaskApiStack extends cdk.Stack {
       deadLetterQueue: { queue: notificationsDlq, maxReceiveCount: 3 },
     });
 
+    // 通知の設定。値は deploy の外で入れる（scripts/put-settings.sh）
+    const channelParameter = ssm.StringParameter.fromStringParameterName(
+      this,
+      'NotificationChannel',
+      `/task-api/${config.envName}/notification-channel`,
+    );
+    const webhookSecret = secretsmanager.Secret.fromSecretNameV2(
+      this,
+      'NotificationWebhook',
+      `task-api/${config.envName}/notification-webhook`,
+    );
+
     // キューから通知を受け取って処理する Lambda 関数
     const notifierFunction = new TaskFunction(this, 'NotifierFunction', {
       entry: 'lambda/notifier.ts',
       environment: {
         TABLE_NAME: table.tableName,
+        // 値ではなく、置き場所の名前を渡す（値は実行時に読む）
+        CHANNEL_PARAMETER_NAME: channelParameter.parameterName,
+        WEBHOOK_SECRET_NAME: webhookSecret.secretName,
       },
     });
+    channelParameter.grantRead(notifierFunction);
+    webhookSecret.grantRead(notifierFunction);
     table.grantWriteData(notifierFunction);
     notifierFunction.addEventSource(
       new lambdaEventSources.SqsEventSource(notificationsQueue, {
@@ -59,7 +78,6 @@ export class TaskApiStack extends cdk.Stack {
       }),
     );
 
-    // Emulator（アカウント 000000000000）に deploy するときだけ使う設定
     // タスクのイベントを流すイベントバス
     const taskEventBus = new events.EventBus(this, 'TaskEventBus', {
       eventBusName: 'task-events',

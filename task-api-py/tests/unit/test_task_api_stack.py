@@ -268,3 +268,47 @@ def test_own_lambdas_use_json_logs_and_one_month_retention(template: Template):
                 }
             )
     assert wrong == []
+
+
+def test_notifier_lambda_can_read_channel_param_and_webhook_secret(template: Template):
+    role = Capture()
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Environment": {
+                "Variables": Match.object_like(
+                    {
+                        "CHANNEL_PARAMETER_NAME": "/task-api/dev/notification-channel",
+                        "WEBHOOK_SECRET_NAME": "task-api/dev/notification-webhook",
+                    }
+                )
+            },
+            "Role": {"Fn::GetAtt": [role, "Arn"]},
+        },
+    )
+    template.has_resource_properties(
+        "AWS::IAM::Policy",
+        {
+            "Roles": [{"Ref": role.as_string()}],
+            "PolicyDocument": {
+                "Statement": Match.array_with(
+                    [
+                        Match.object_like(
+                            {
+                                "Action": Match.array_with(["ssm:GetParameter"]),
+                                "Effect": "Allow",
+                            }
+                        ),
+                        Match.object_like(
+                            {
+                                "Action": Match.array_with(
+                                    ["secretsmanager:GetSecretValue"]
+                                ),
+                                "Effect": "Allow",
+                            }
+                        ),
+                    ]
+                )
+            },
+        },
+    )

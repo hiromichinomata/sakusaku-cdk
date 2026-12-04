@@ -1,5 +1,4 @@
 import aws_cdk as cdk
-from aws_cdk import aws_apigateway as apigateway
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_events as events
 from aws_cdk import aws_events_targets as targets
@@ -16,6 +15,7 @@ from aws_cdk import aws_stepfunctions as sfn
 from aws_cdk import aws_stepfunctions_tasks as sfn_tasks
 from constructs import Construct
 
+from task_api.task_api import TaskApi
 from task_api.task_function import TaskFunction
 
 
@@ -48,13 +48,6 @@ class TaskApiStack(cdk.Stack):
                     abort_incomplete_multipart_upload_after=cdk.Duration.days(7),
                 )
             ],
-        )
-
-        # GET /health の Lambda 関数
-        health_function = TaskFunction(
-            self,
-            "HealthFunction",
-            handler="health.handler",
         )
 
         # タスクを保存するテーブル
@@ -97,19 +90,6 @@ class TaskApiStack(cdk.Stack):
             ),
         )
 
-        # /tasks の Lambda 関数
-        tasks_function = TaskFunction(
-            self,
-            "TasksFunction",
-            handler="tasks.handler",
-            environment={
-                "TABLE_NAME": table.table_name,
-                "QUEUE_URL": notifications_queue.queue_url,
-            },
-        )
-        table.grant_read_write_data(tasks_function)
-        notifications_queue.grant_send_messages(tasks_function)
-
         # キューから通知を受け取って処理する Lambda 関数
         notifier_function = TaskFunction(
             self,
@@ -125,20 +105,6 @@ class TaskApiStack(cdk.Stack):
                 report_batch_item_failures=True,
             )
         )
-
-        # 添付ファイルの署名付き URL を返す Lambda 関数
-        attachments_function = TaskFunction(
-            self,
-            "AttachmentsFunction",
-            handler="attachments.handler",
-            environment={
-                "BUCKET_NAME": attachments.bucket_name,
-                "TABLE_NAME": table.table_name,
-            },
-        )
-        attachments.grant_put(attachments_function)
-        attachments.grant_read(attachments_function)
-        table.grant_read_data(attachments_function)
 
         # タスクのイベントを流すイベントバス
         task_event_bus = events.EventBus(
@@ -299,95 +265,20 @@ class TaskApiStack(cdk.Stack):
             description="期限切れのタスクを expired にする",
         )
 
-        # REST API
-        api = apigateway.RestApi(
+        # REST API と、その裏の Lambda 関数
+        task_api = TaskApi(
             self,
             "TaskApi",
-            rest_api_name="task-api",
-        )
-        api.root.add_resource("health").add_method(
-            "GET", apigateway.LambdaIntegration(health_function)
-        )
-
-        # リクエストの本文の形（JSON Schema）
-        create_task_model = api.add_model(
-            "CreateTaskModel",
-            model_name="CreateTask",
-            content_type="application/json",
-            schema=apigateway.JsonSchema(
-                type=apigateway.JsonSchemaType.OBJECT,
-                required=["title"],
-                properties={
-                    "title": apigateway.JsonSchema(
-                        type=apigateway.JsonSchemaType.STRING,
-                        min_length=1,
-                        max_length=100,
-                    ),
-                    "dueDate": apigateway.JsonSchema(
-                        type=apigateway.JsonSchemaType.STRING,
-                        pattern=r"^\d{4}-\d{2}-\d{2}$",
-                    ),
-                },
+            table=table,
+            attachments_bucket=attachments,
+            notifications_queue=notifications_queue,
+            emulator_endpoint=(
+                "https://127.0.0.1:9297" if self.account == "000000000000" else None
             ),
         )
-        update_task_model = api.add_model(
-            "UpdateTaskModel",
-            model_name="UpdateTask",
-            content_type="application/json",
-            schema=apigateway.JsonSchema(
-                type=apigateway.JsonSchemaType.OBJECT,
-                required=["title", "status"],
-                properties={
-                    "title": apigateway.JsonSchema(
-                        type=apigateway.JsonSchemaType.STRING,
-                        min_length=1,
-                        max_length=100,
-                    ),
-                    "status": apigateway.JsonSchema(
-                        type=apigateway.JsonSchemaType.STRING,
-                        enum=["todo", "doing", "done"],
-                    ),
-                },
-            ),
-        )
-        body_validator = api.add_request_validator(
-            "BodyValidator",
-            validate_request_body=True,
-        )
-        api.add_gateway_response(
-            "BadRequestBody",
-            type=apigateway.ResponseType.BAD_REQUEST_BODY,
-            templates={
-                "application/json": '{"message": "$context.error.validationErrorString"}'
-            },
-        )
 
-        tasks_integration = apigateway.LambdaIntegration(tasks_function)
-        tasks = api.root.add_resource("tasks")
-        tasks.add_method("GET", tasks_integration)
-        tasks.add_method(
-            "POST",
-            tasks_integration,
-            request_validator=body_validator,
-            request_models={"application/json": create_task_model},
-        )
-        task = tasks.add_resource("{id}")
-        task.add_method("GET", tasks_integration)
-        task.add_method(
-            "PUT",
-            tasks_integration,
-            request_validator=body_validator,
-            request_models={"application/json": update_task_model},
-        )
-        task.add_method("DELETE", tasks_integration)
-
-        attachments_integration = apigateway.LambdaIntegration(attachments_function)
-        attachment = task.add_resource("attachments")
-        attachment.add_method("POST", attachments_integration)
-        attachment.add_method("GET", attachments_integration)
-
-        cdk.CfnOutput(self, "ApiId", value=api.rest_api_id)
-        cdk.CfnOutput(self, "ApiUrl", value=api.url)
+        cdk.CfnOutput(self, "ApiId", value=task_api.rest_api_id)
+        cdk.CfnOutput(self, "ApiUrl", value=task_api.url)
         cdk.CfnOutput(self, "TableName", value=table.table_name)
         cdk.CfnOutput(self, "BucketName", value=attachments.bucket_name)
         cdk.CfnOutput(self, "QueueUrl", value=notifications_queue.queue_url)
@@ -401,7 +292,4 @@ class TaskApiStack(cdk.Stack):
         )
         cdk.CfnOutput(
             self, "ExpireStateMachineArn", value=expire_state_machine.state_machine_arn
-        )
-        cdk.CfnOutput(
-            self, "TasksLogGroupName", value=tasks_function.log_group.log_group_name
         )

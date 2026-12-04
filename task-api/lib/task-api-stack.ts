@@ -1,7 +1,6 @@
 import * as cdk from 'aws-cdk-lib/core';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
-import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as sqs from 'aws-cdk-lib/aws-sqs';
@@ -15,6 +14,7 @@ import * as sfnTasks from 'aws-cdk-lib/aws-stepfunctions-tasks';
 import * as scheduler from 'aws-cdk-lib/aws-scheduler';
 import * as schedulerTargets from 'aws-cdk-lib/aws-scheduler-targets';
 import { Construct } from 'constructs';
+import { TaskApi } from './task-api';
 import { TaskFunction } from './task-function';
 
 export class TaskApiStack extends cdk.Stack {
@@ -46,11 +46,6 @@ export class TaskApiStack extends cdk.Stack {
       ],
     });
 
-    // GET /health の Lambda 関数
-    const healthFunction = new TaskFunction(this, 'HealthFunction', {
-      entry: 'lambda/health.ts',
-    });
-
     // タスクを保存するテーブル
     const table = new dynamodb.Table(this, 'Tasks', {
       partitionKey: { name: 'id', type: dynamodb.AttributeType.STRING },
@@ -77,17 +72,6 @@ export class TaskApiStack extends cdk.Stack {
       deadLetterQueue: { queue: notificationsDlq, maxReceiveCount: 3 },
     });
 
-    // /tasks の Lambda 関数
-    const tasksFunction = new TaskFunction(this, 'TasksFunction', {
-      entry: 'lambda/tasks.ts',
-      environment: {
-        TABLE_NAME: table.tableName,
-        QUEUE_URL: notificationsQueue.queueUrl,
-      },
-    });
-    table.grantReadWriteData(tasksFunction);
-    notificationsQueue.grantSendMessages(tasksFunction);
-
     // キューから通知を受け取って処理する Lambda 関数
     const notifierFunction = new TaskFunction(this, 'NotifierFunction', {
       entry: 'lambda/notifier.ts',
@@ -104,28 +88,6 @@ export class TaskApiStack extends cdk.Stack {
     );
 
     // Emulator（アカウント 000000000000）に deploy するときだけ使う設定
-    const onEmulator = this.account === '000000000000';
-
-    // 添付ファイルの署名付き URL を返す Lambda 関数
-    const attachmentsFunction = new TaskFunction(this, 'AttachmentsFunction', {
-      entry: 'lambda/attachments.ts',
-      environment: {
-        BUCKET_NAME: attachments.bucketName,
-        TABLE_NAME: table.tableName,
-        ...(onEmulator && {
-          S3_PUBLIC_ENDPOINT: 'https://127.0.0.1:9297',
-          AWS_LAMBDA_NODEJS_NO_GLOBAL_AWSLAMBDA: 'true',
-        }),
-      },
-      // S3 の SDK（署名付き URL の部品を含む）はバンドルに入れる
-      bundling: {
-        externalModules: ['@aws-sdk/client-dynamodb', '@aws-sdk/lib-dynamodb'],
-      },
-    });
-    attachments.grantPut(attachmentsFunction);
-    attachments.grantRead(attachmentsFunction);
-    table.grantReadData(attachmentsFunction);
-
     // タスクのイベントを流すイベントバス
     const taskEventBus = new events.EventBus(this, 'TaskEventBus', {
       eventBusName: 'task-events',
@@ -245,72 +207,17 @@ export class TaskApiStack extends cdk.Stack {
       description: '期限切れのタスクを expired にする',
     });
 
-    // REST API
-    const api = new apigateway.RestApi(this, 'TaskApi', {
-      restApiName: 'task-api',
-    });
-    api.root
-      .addResource('health')
-      .addMethod('GET', new apigateway.LambdaIntegration(healthFunction));
-
-    // リクエストの本文の形（JSON Schema）
-    const createTaskModel = api.addModel('CreateTaskModel', {
-      modelName: 'CreateTask',
-      contentType: 'application/json',
-      schema: {
-        type: apigateway.JsonSchemaType.OBJECT,
-        required: ['title'],
-        properties: {
-          title: { type: apigateway.JsonSchemaType.STRING, minLength: 1, maxLength: 100 },
-          dueDate: { type: apigateway.JsonSchemaType.STRING, pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-        },
-      },
-    });
-    const updateTaskModel = api.addModel('UpdateTaskModel', {
-      modelName: 'UpdateTask',
-      contentType: 'application/json',
-      schema: {
-        type: apigateway.JsonSchemaType.OBJECT,
-        required: ['title', 'status'],
-        properties: {
-          title: { type: apigateway.JsonSchemaType.STRING, minLength: 1, maxLength: 100 },
-          status: { type: apigateway.JsonSchemaType.STRING, enum: ['todo', 'doing', 'done'] },
-        },
-      },
-    });
-    const bodyValidator = api.addRequestValidator('BodyValidator', {
-      validateRequestBody: true,
-    });
-    // 検証で弾いたときの返事に、どこが違うかを入れる
-    api.addGatewayResponse('BadRequestBody', {
-      type: apigateway.ResponseType.BAD_REQUEST_BODY,
-      templates: {
-        'application/json': '{"message": "$context.error.validationErrorString"}',
-      },
+    // REST API と、その裏の Lambda 関数
+    const taskApi = new TaskApi(this, 'TaskApi', {
+      table,
+      attachmentsBucket: attachments,
+      notificationsQueue,
+      // Emulator のときだけ、署名付き URL の接続先などを渡す
+      emulatorEndpoint: this.account === '000000000000' ? 'https://127.0.0.1:9297' : undefined,
     });
 
-    const tasksIntegration = new apigateway.LambdaIntegration(tasksFunction);
-    const tasks = api.root.addResource('tasks');
-    tasks.addMethod('GET', tasksIntegration);
-    tasks.addMethod('POST', tasksIntegration, {
-      requestValidator: bodyValidator,
-      requestModels: { 'application/json': createTaskModel },
-    });
-    const task = tasks.addResource('{id}');
-    task.addMethod('GET', tasksIntegration);
-    task.addMethod('PUT', tasksIntegration, {
-      requestValidator: bodyValidator,
-      requestModels: { 'application/json': updateTaskModel },
-    });
-    task.addMethod('DELETE', tasksIntegration);
-
-    const attachmentsIntegration = new apigateway.LambdaIntegration(attachmentsFunction);
-    const attachment = task.addResource('attachments');
-    attachment.addMethod('POST', attachmentsIntegration);
-    attachment.addMethod('GET', attachmentsIntegration);
-
-    new cdk.CfnOutput(this, 'ApiId', { value: api.restApiId });
-    new cdk.CfnOutput(this, 'ApiUrl', { value: api.url });
+    new cdk.CfnOutput(this, 'ApiId', { value: taskApi.restApiId });
+    new cdk.CfnOutput(this, 'ApiUrl', { value: taskApi.url });
     new cdk.CfnOutput(this, 'TableName', { value: table.tableName });
     new cdk.CfnOutput(this, 'BucketName', { value: attachments.bucketName });
     new cdk.CfnOutput(this, 'QueueUrl', { value: notificationsQueue.queueUrl });
@@ -319,6 +226,5 @@ export class TaskApiStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'CompletedTasksQueueUrl', { value: completedTasksQueue.queueUrl });
     new cdk.CfnOutput(this, 'TaskCompletedTopicArn', { value: taskCompletedTopic.topicArn });
     new cdk.CfnOutput(this, 'ExpireStateMachineArn', { value: expireStateMachine.stateMachineArn });
-    new cdk.CfnOutput(this, 'TasksLogGroupName', { value: tasksFunction.logGroup.logGroupName });
   }
 }

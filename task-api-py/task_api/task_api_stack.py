@@ -2,6 +2,7 @@ import aws_cdk as cdk
 from aws_cdk import aws_apigateway as apigateway
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_lambda as lambda_
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
@@ -40,6 +41,14 @@ class TaskApiStack(cdk.Stack):
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
         )
 
+        # /tasks の Lambda 関数のログ（1か月で消す）
+        tasks_log_group = logs.LogGroup(
+            self,
+            "TasksFunctionLogs",
+            retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=cdk.RemovalPolicy.DESTROY,
+        )
+
         # /tasks の Lambda 関数
         tasks_function = lambda_.Function(
             self,
@@ -50,6 +59,8 @@ class TaskApiStack(cdk.Stack):
             memory_size=256,
             timeout=cdk.Duration.seconds(10),
             environment={"TABLE_NAME": table.table_name},
+            log_group=tasks_log_group,
+            logging_format=lambda_.LoggingFormat.JSON,
         )
         table.grant_read_write_data(tasks_function)
 
@@ -63,15 +74,78 @@ class TaskApiStack(cdk.Stack):
             "GET", apigateway.LambdaIntegration(health_function)
         )
 
+        # リクエストの本文の形（JSON Schema）
+        create_task_model = api.add_model(
+            "CreateTaskModel",
+            model_name="CreateTask",
+            content_type="application/json",
+            schema=apigateway.JsonSchema(
+                type=apigateway.JsonSchemaType.OBJECT,
+                required=["title"],
+                properties={
+                    "title": apigateway.JsonSchema(
+                        type=apigateway.JsonSchemaType.STRING,
+                        min_length=1,
+                        max_length=100,
+                    )
+                },
+            ),
+        )
+        update_task_model = api.add_model(
+            "UpdateTaskModel",
+            model_name="UpdateTask",
+            content_type="application/json",
+            schema=apigateway.JsonSchema(
+                type=apigateway.JsonSchemaType.OBJECT,
+                required=["title", "status"],
+                properties={
+                    "title": apigateway.JsonSchema(
+                        type=apigateway.JsonSchemaType.STRING,
+                        min_length=1,
+                        max_length=100,
+                    ),
+                    "status": apigateway.JsonSchema(
+                        type=apigateway.JsonSchemaType.STRING,
+                        enum=["todo", "doing", "done"],
+                    ),
+                },
+            ),
+        )
+        body_validator = api.add_request_validator(
+            "BodyValidator",
+            validate_request_body=True,
+        )
+        # 検証で弾いたときの返事に、どこが違うかを入れる
+        api.add_gateway_response(
+            "BadRequestBody",
+            type=apigateway.ResponseType.BAD_REQUEST_BODY,
+            templates={
+                "application/json": '{"message": "$context.error.validationErrorString"}'
+            },
+        )
+
         tasks_integration = apigateway.LambdaIntegration(tasks_function)
         tasks = api.root.add_resource("tasks")
         tasks.add_method("GET", tasks_integration)
-        tasks.add_method("POST", tasks_integration)
+        tasks.add_method(
+            "POST",
+            tasks_integration,
+            request_validator=body_validator,
+            request_models={"application/json": create_task_model},
+        )
         task = tasks.add_resource("{id}")
         task.add_method("GET", tasks_integration)
-        task.add_method("PUT", tasks_integration)
+        task.add_method(
+            "PUT",
+            tasks_integration,
+            request_validator=body_validator,
+            request_models={"application/json": update_task_model},
+        )
         task.add_method("DELETE", tasks_integration)
 
         cdk.CfnOutput(self, "ApiId", value=api.rest_api_id)
         cdk.CfnOutput(self, "ApiUrl", value=api.url)
         cdk.CfnOutput(self, "TableName", value=table.table_name)
+        cdk.CfnOutput(
+            self, "TasksLogGroupName", value=tasks_log_group.log_group_name
+        )

@@ -1,12 +1,29 @@
 import json
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
 
 import boto3
+from botocore.exceptions import ClientError
 
-TABLE_NAME = os.environ["TABLE_NAME"]
-table = boto3.resource("dynamodb").Table(TABLE_NAME)
+logger = logging.getLogger()
+logger.setLevel(logging.INFO)
+
+STATUSES = ("todo", "doing", "done")
+
+
+def _table():
+    return boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+
+
+class HttpError(Exception):
+    """呼び出し側に返すエラー（ステータスコードつき）"""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
 
 
 def _json(status_code: int, body: object) -> dict:
@@ -21,52 +38,105 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-# /tasks と /tasks/{id} の5つの操作を1つの関数で受ける
-def handler(event, context):
+def _parse_body(event: dict) -> dict:
+    try:
+        data = json.loads(event.get("body") or "{}")
+    except json.JSONDecodeError as exc:
+        raise HttpError(400, "request body must be JSON") from exc
+    if not isinstance(data, dict):
+        raise HttpError(400, "request body must be JSON")
+    return data
+
+
+def _read_title(data: dict) -> str:
+    title = data.get("title")
+    if not isinstance(title, str) or title.strip() == "":
+        raise HttpError(400, "title is required")
+    return title
+
+
+def _read_status(data: dict) -> str:
+    status = data.get("status")
+    if status not in STATUSES:
+        raise HttpError(400, "status must be todo, doing or done")
+    return status
+
+
+def _route(event: dict) -> dict:
     path_params = event.get("pathParameters") or {}
     task_id = path_params.get("id")
     route = f"{event.get('httpMethod')} {event.get('resource')}"
 
     if route == "POST /tasks":
-        body = json.loads(event.get("body") or "{}")
+        title = _read_title(_parse_body(event))
         now = _now_iso()
         task = {
             "id": str(uuid.uuid4()),
-            "title": body["title"],
+            "title": title,
             "status": "todo",
             "createdAt": now,
             "updatedAt": now,
         }
-        table.put_item(Item=task)
+        _table().put_item(Item=task)
+        logger.info({"action": "task.created", "taskId": task["id"]})
         return _json(201, task)
 
     if route == "GET /tasks":
-        result = table.scan()
+        result = _table().scan()
         return _json(200, {"items": result.get("Items", [])})
 
     if route == "GET /tasks/{id}":
-        result = table.get_item(Key={"id": task_id})
+        result = _table().get_item(Key={"id": task_id})
         item = result.get("Item")
-        return _json(200, item) if item else _json(404, {"message": "task not found"})
+        if not item:
+            raise HttpError(404, "task not found")
+        return _json(200, item)
 
     if route == "PUT /tasks/{id}":
-        body = json.loads(event.get("body") or "{}")
-        result = table.update_item(
-            Key={"id": task_id},
-            UpdateExpression="SET title = :title, #status = :status, updatedAt = :now",
-            ConditionExpression="attribute_exists(id)",
-            ExpressionAttributeNames={"#status": "status"},
-            ExpressionAttributeValues={
-                ":title": body["title"],
-                ":status": body["status"],
-                ":now": _now_iso(),
-            },
-            ReturnValues="ALL_NEW",
-        )
-        return _json(200, result["Attributes"])
+        data = _parse_body(event)
+        title = _read_title(data)
+        status = _read_status(data)
+        try:
+            result = _table().update_item(
+                Key={"id": task_id},
+                UpdateExpression="SET title = :title, #status = :status, updatedAt = :now",
+                ConditionExpression="attribute_exists(id)",
+                ExpressionAttributeNames={"#status": "status"},
+                ExpressionAttributeValues={
+                    ":title": title,
+                    ":status": status,
+                    ":now": _now_iso(),
+                },
+                ReturnValues="ALL_NEW",
+            )
+            logger.info({"action": "task.updated", "taskId": task_id, "status": status})
+            return _json(200, result["Attributes"])
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                raise HttpError(404, "task not found") from exc
+            raise
 
     if route == "DELETE /tasks/{id}":
-        table.delete_item(Key={"id": task_id})
+        _table().delete_item(Key={"id": task_id})
+        logger.info({"action": "task.deleted", "taskId": task_id})
         return {"statusCode": 204, "body": ""}
 
-    return _json(400, {"message": f"unsupported route: {route}"})
+    raise HttpError(400, f"unsupported route: {route}")
+
+
+# /tasks と /tasks/{id} の5つの操作を1つの関数で受ける
+def handler(event, context=None):
+    try:
+        return _route(event)
+    except HttpError as exc:
+        logger.warning(
+            {
+                "action": "request.rejected",
+                "statusCode": exc.status_code,
+                "reason": exc.message,
+            }
+        )
+        return _json(exc.status_code, {"message": exc.message})
+    except Exception as exc:
+        logger.error({"action": "request.failed", "error": str(exc)})
+        return _json(500, {"message": "internal error"})

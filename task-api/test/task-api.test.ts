@@ -78,3 +78,29 @@ test('タスクの Lambda はテーブルを読み書きできる', () => {
     },
   });
 });
+
+test('タスクの登録と更新は、本文を API Gateway で検証する', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.resourceCountIs('AWS::ApiGateway::RequestValidator', 1);
+  for (const httpMethod of ['POST', 'PUT']) {
+    template.hasResourceProperties('AWS::ApiGateway::Method', {
+      HttpMethod: httpMethod,
+      RequestValidatorId: Match.anyValue(),
+      RequestModels: { 'application/json': Match.anyValue() },
+    });
+  }
+});
+
+test('タスクの Lambda のログは30日で消え、JSON で出る', () => {
+  const app = new cdk.App();
+  const stack = new TaskApiStack(app, 'TestStack');
+  const template = Template.fromStack(stack);
+
+  template.hasResourceProperties('AWS::Logs::LogGroup', { RetentionInDays: 30 });
+  template.hasResourceProperties('AWS::Lambda::Function', {
+    LoggingConfig: { LogFormat: 'JSON' },
+  });
+});

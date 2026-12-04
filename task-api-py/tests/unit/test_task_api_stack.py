@@ -101,3 +101,34 @@ def test_tasks_lambda_can_read_and_write_table():
             }
         },
     )
+
+
+def test_task_create_and_update_validate_request_body():
+    app = cdk.App()
+    stack = TaskApiStack(app, "TestStack")
+    template = Template.from_stack(stack)
+
+    template.resource_count_is("AWS::ApiGateway::RequestValidator", 1)
+    for http_method in ("POST", "PUT"):
+        template.has_resource_properties(
+            "AWS::ApiGateway::Method",
+            {
+                "HttpMethod": http_method,
+                "RequestValidatorId": Match.any_value(),
+                "RequestModels": {"application/json": Match.any_value()},
+            },
+        )
+
+
+def test_tasks_lambda_log_retention_and_json_format():
+    app = cdk.App()
+    stack = TaskApiStack(app, "TestStack")
+    template = Template.from_stack(stack)
+
+    template.has_resource_properties(
+        "AWS::Logs::LogGroup", {"RetentionInDays": 30}
+    )
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {"LoggingConfig": {"LogFormat": "JSON"}},
+    )
